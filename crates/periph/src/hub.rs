@@ -52,6 +52,11 @@ impl Hub {
         self
     }
 
+    /// 上一轮的结果（不读设备）。
+    pub fn devices(&self) -> Vec<DeviceInfo> {
+        self.order.iter().filter_map(|k| self.known.get(k)).map(|(_, d)| d.clone()).collect()
+    }
+
     /// 某台设备最近 `hours` 小时的电量历史。
     pub fn history(&self, key: &str, hours: u64) -> Vec<Point> {
         self.history.points(key, now().saturating_sub(hours * 3600))

@@ -44,6 +44,27 @@ export function battery(d) {
 // ---------- 设备图片 ----------
 const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
 
+/** 改名：点「改名」后原地换成输入框，回车或「保存」生效，Esc 或「取消」放弃。 */
+export function nameControls(d, ctx) {
+  const box = h("div.row", { part: "name-controls" });
+  const view = () => put(box,
+    h("button.btn.small", { part: "button", onclick: edit }, "改名"),
+    d.label !== d.name ? h("button.btn.small", { part: "button", onclick: () => ctx.renameDevice(d, null) }, "恢复设备名") : null);
+  const edit = () => {
+    const input = h("input.text", { value: d.label, maxlength: "40", placeholder: d.name, "aria-label": "设备名称",
+      onkeydown: (e) => {
+        if (e.key === "Enter") ctx.renameDevice(d, input.value);
+        if (e.key === "Escape") { e.stopPropagation(); view(); }
+      } });
+    put(box, input,
+      h("button.btn.small.primary", { part: "button", onclick: () => ctx.renameDevice(d, input.value) }, "保存"),
+      h("button.btn.small", { part: "button", onclick: view }, "取消"));
+    input.focus(); input.select();
+  };
+  view();
+  return box;
+}
+
 /** 「换设备图片」和「恢复默认图片」按钮。 */
 export function imageControls(d, ctx) {
   const input = h("input", { type: "file", accept: IMAGE_TYPES, hidden: true,
@@ -295,7 +316,7 @@ export function keys(d, ctx) {
     const types = [["default", "默认"], ["key", "按键组合"], ["app", "打开程序"], d.dpi ? ["dpi", "切换 DPI"] : null, ["off", "禁用"]].filter(Boolean);
     const box = h("div.stack", { part: "bind-editor" });
     const draw = () => put(box,
-      h("div.row", {}, h("b.big-num", {}, btn), h("span.muted", {}, `${d.nick} 的按键`)),
+      h("div.row", {}, h("b.big-num", {}, btn), h("span.muted", {}, `${d.label} 的按键`)),
       seg(types, draft.type, (v) => { draft.type = v; draft.value = v === "dpi" ? "next" : undefined; draw(); }),
       draft.type === "key" ? h("input.text", { readonly: true, value: draft.value ?? "", placeholder: "点这里，然后按下组合键",
         onkeydown: (e) => { e.preventDefault(); draft.value = comboOf(e); e.target.value = draft.value; } }) : null,
@@ -332,6 +353,7 @@ export function sectionBody(d, sec, ctx) {
     case "perf": return performance(d, ctx);
     case "pad": return pad(d, ctx);
     case "keys": return keys(d, ctx);
-    default: return h("div.stack", { part: "overview" }, battery(d), historyChart(d, ctx), info(d), d.note ? h("p.notice", { part: "notice" }, d.note) : null, imageControls(d, ctx));
+    default: return h("div.stack", { part: "overview" }, battery(d), historyChart(d, ctx), info(d), d.note ? h("p.notice", { part: "notice" }, d.note) : null,
+      h("div.field", { part: "personalize" }, h("span.field-label", {}, "名字和图片"), nameControls(d, ctx), imageControls(d, ctx)));
   }
 }

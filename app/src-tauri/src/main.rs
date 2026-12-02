@@ -3,6 +3,7 @@
 
 mod images;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,11 +30,27 @@ const HOTPLUG_EVERY: Duration = Duration::from_secs(3);
 struct Settings {
     /// 低电量提醒阈值（百分比），null 表示关闭。
     low_battery_alert: Option<u8>,
+    /// 用户给设备改的名字：设备 key → 名字。没改过的设备用设备自己的名字。
+    #[serde(default)]
+    names: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { low_battery_alert: Some(20) }
+        Self { low_battery_alert: Some(20), names: BTreeMap::new() }
+    }
+}
+
+/// 用户改过的设备名，托盘和通知用（前端自己从 get_settings 拿）。
+struct Names(Mutex<BTreeMap<String, String>>);
+
+/// 菜单栏和通知里显示的名字：改过名就用改的名字，否则用设备名。
+fn display_name(app: &AppHandle, d: &DeviceInfo, short: bool) -> String {
+    let custom = app.state::<Names>().0.lock().unwrap_or_else(|e| e.into_inner()).get(&d.key).cloned();
+    match custom {
+        Some(n) => n,
+        None if short => short_name(&d.name).to_string(),
+        None => d.name.clone(),
     }
 }
 
@@ -79,7 +96,8 @@ fn short_name(name: &str) -> &str {
 }
 
 /// 托盘上显示的电量文字，例如 "PRO 80% · M650 55%"。只列在线的设备。
-fn tray_text(devs: &[DeviceInfo]) -> String {
+/// `name` 给出每台设备显示的名字（改过名的用改的名字）。
+fn tray_text(devs: &[DeviceInfo], name: impl Fn(&DeviceInfo) -> String) -> String {
     devs.iter()
         .filter(|d| d.online)
         .filter_map(|d| {
@@ -88,7 +106,7 @@ fn tray_text(devs: &[DeviceInfo]) -> String {
             // 由电压估算的电量前面加 ~，不假装精确到 1%
             let approx = if b.millivolts.is_some() { "~" } else { "" };
             let pct = b.percent.map(|p| format!("{approx}{p}%")).unwrap_or_else(|| "?".into());
-            Some(format!("{} {pct}{}", short_name(&d.name), if charging { "⚡" } else { "" }))
+            Some(format!("{} {pct}{}", name(d), if charging { "⚡" } else { "" }))
         })
         .collect::<Vec<_>>()
         .join(" · ")
@@ -96,7 +114,7 @@ fn tray_text(devs: &[DeviceInfo]) -> String {
 
 fn update_tray(app: &AppHandle, devs: &[DeviceInfo]) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let text = tray_text(devs);
+        let text = tray_text(devs, |d| display_name(app, d, true));
         let tip = if text.is_empty() { "星枢：没有在线设备".to_string() } else { text.clone() };
         let _ = tray.set_tooltip(Some(&tip));
         // 只有 macOS 菜单栏能显示文字
@@ -117,7 +135,9 @@ async fn scan(app: &AppHandle, rescan: bool) -> Result<Vec<DeviceInfo>, String> 
 /// 低电量时发系统通知（每台设备每轮放电一次）。
 fn notify_low_battery(app: &AppHandle, devs: &[DeviceInfo]) {
     let due = app.state::<AlertState>().0.lock().unwrap_or_else(|e| e.into_inner()).check(devs);
-    for (name, pct) in due {
+    for (key, pct) in due {
+        let Some(d) = devs.iter().find(|d| d.key == key) else { continue };
+        let name = display_name(app, d, false);
         let _ = app.notification().builder().title("星枢：电量低").body(format!("{name} 只剩 {pct}%，记得充电")).show();
     }
 }
@@ -163,6 +183,21 @@ fn unrecognized_devices(hub: State<'_, HubState>) -> String {
 #[tauri::command]
 fn get_settings(app: AppHandle) -> Settings {
     load_settings(&app)
+}
+
+/// 给设备改名；name 为空或 null 表示恢复设备自己的名字。改完马上更新菜单栏。
+#[tauri::command]
+fn set_device_name(app: AppHandle, names: State<'_, Names>, hub: State<'_, HubState>, key: String, name: Option<String>) -> Result<(), String> {
+    let name = name.map(|n| n.trim().chars().take(40).collect::<String>()).filter(|n| !n.is_empty());
+    let mut s = load_settings(&app);
+    match &name {
+        Some(n) => s.names.insert(key.clone(), n.clone()),
+        None => s.names.remove(&key),
+    };
+    save_settings(&app, &s)?;
+    *names.0.lock().unwrap_or_else(|e| e.into_inner()) = s.names;
+    update_tray(&app, &hub.with(|h| h.devices()));
+    Ok(())
 }
 
 /// 设置低电量提醒阈值；null 表示关闭。
@@ -304,6 +339,7 @@ fn main() {
             unrecognized_devices,
             get_settings,
             set_low_battery_alert,
+            set_device_name,
             device_images,
             set_device_image,
             clear_device_image,
@@ -325,6 +361,7 @@ fn main() {
             }
             let settings = load_settings(app.handle());
             app.manage(AlertState(Mutex::new(LowBattery::new(settings.low_battery_alert))));
+            app.manage(Names(Mutex::new(settings.names)));
             for p in hub.problems() {
                 eprintln!("设备数据：{p}");
             }

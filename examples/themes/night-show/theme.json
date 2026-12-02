@@ -1,11 +1,11 @@
 {
   "apiVersion": 1,
   "id": "night-show",
-  "name": "夜场",
+  "name": "夜间",
   "author": "Starpivot 示例",
   "version": "1.0.0",
   "license": "CC-BY-4.0",
-  "description": "示例主题：深色 live house 夜场，演示 tokens + CSS + 包内图片",
+  "description": "示例主题：深色夜间配色，演示 tokens + CSS + 包内图片",
   "tokens": {
     "paper": "#1d1b24",
     "ink": "#f1ece4",

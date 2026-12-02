@@ -1,7 +1,8 @@
 // 后端返回的设备数据 → 界面用的设备模型。演示设备直接按这个模型写（见 demo.js）。
 //
 // 界面设备模型：
-// { key, model, type: "mouse"|"keyboard"|"pad"|"headset"|"other", brand, name, nick, conn, host,
+// { key, model, type: "mouse"|"keyboard"|"pad"|"headset"|"other", brand, name, conn, host,
+//   label（界面上显示的名字：用户改过名就用改的名字，否则就是设备名 name，由 main.js 填）,
 //   online（false = 睡眠或关机，读数是上次的）, source（读数来源）, seenAt（最后读到的 Unix 秒）,
 //   eta: { minutes, charging, current } | null（剩余时间 / 充满时间估算）,
 //   battery: { pct, level(0~4，只给档位的设备), charging, mv },
@@ -13,12 +14,6 @@ import * as store from "./store.js";
 
 const KINDS = { mouse: "mouse", keyboard: "keyboard", gamepad: "pad", headset: "headset", other: "other" };
 const EFFECT_IDS = { 0x0000: "off", 0x0001: "static", 0x000a: "breathe", 0x0003: "cycle" };
-
-/** 默认昵称：型号里最有辨识度的一段。 */
-function defaultNick(name) {
-  const w = name.replace(/^(logitech|logi)\s+/i, "").split(/\s+/);
-  return w.find((x) => /\d/.test(x)) ?? w[0] ?? name;
-}
 
 export function fromBackend(r, host) {
   const b = r.battery;
@@ -35,7 +30,6 @@ export function fromBackend(r, host) {
     type: KINDS[r.kind] ?? "other",
     brand: r.brand,
     name: r.name,
-    nick: store.get("nicks")[r.key] ?? defaultNick(r.name),
     conn: r.conn,
     host,
     online: r.online !== false,
@@ -98,6 +92,9 @@ export function etaText(d) {
   if (e.charging) return `约 ${span}充满`;
   return `预计还能用约 ${span}${e.current ? "" : "（按过去几天的平均速度）"}`;
 }
+
+/** 名字下面的小字：改过名时显示原来的设备名，否则显示品牌和类型。 */
+export const subtitle = (d) => (d.label && d.label !== d.name ? [d.brand, d.name] : [d.brand, typeText[d.type]]).filter(Boolean).join(" · ");
 
 export const typeText = { mouse: "鼠标", keyboard: "键盘", pad: "手柄", headset: "耳机", other: "外设" };
 
