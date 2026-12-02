@@ -12,22 +12,29 @@ import * as vn from "./layouts/vn.js";
 import * as select from "./layouts/select.js";
 import * as setlist from "./layouts/setlist.js";
 
+// 布局 id（vn / select / setlist）是主题 CSS 依赖的公开接口，不改；界面上只显示 name。
 const LAYOUTS = {
-  vn: { name: "视觉小说", desc: "对话框报告状态，选项打开设置", render: vn.render },
-  select: { name: "角色选择", desc: "展台展示设备，右侧设置面板", render: select.render },
-  setlist: { name: "演出歌单", desc: "编号列出设备，右侧成员介绍", render: setlist.render },
+  vn: { name: "消息框", desc: "底部消息框报告状态，选项打开设置", render: vn.render },
+  select: { name: "展台", desc: "中间展示设备，右侧设置面板", render: select.render },
+  setlist: { name: "列表", desc: "编号列出设备，右侧显示详情", render: setlist.render },
 };
 
 const S = { devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
-  settings: { low_battery_alert: 20 }, images: {} };
+  settings: { low_battery_alert: 20, names: {} }, images: {} };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
 
 // ---------- 设备 ----------
+/** 设备改过的名字（应用里存在后端，浏览器预览时存在本地）。 */
+const names = () => (api.inApp ? S.settings.names : store.get("names")) ?? {};
+/** 界面上显示的名字：改过名就用改的名字，否则用设备名。 */
+const withLabels = (list) => list.map((d) => ({ ...d, label: names()[d.key] || d.name }));
+const relabel = () => { S.devices = withLabels(S.devices); };
+
 async function refresh() {
-  if (demoOn()) S.devices = demoDevices(S.host);
+  if (demoOn()) S.devices = withLabels(demoDevices(S.host));
   else {
-    try { S.devices = (await api.listDevices()).map((r) => fromBackend(r, S.host)); }
+    try { S.devices = withLabels((await api.listDevices()).map((r) => fromBackend(r, S.host))); }
     catch (e) { toast(`读取设备失败：${e}`, true); }
   }
   render();
@@ -49,7 +56,7 @@ function onBackend(raw) {
 }
 function flushPending() {
   if (!pending || busy()) return;
-  S.devices = pending.map((r) => fromBackend(r, S.host));
+  S.devices = withLabels(pending.map((r) => fromBackend(r, S.host)));
   pending = null;
   render();
 }
@@ -131,7 +138,7 @@ async function pickImage(d, file) {
       S.images[d.key] = URL.createObjectURL(file);
     }
     setCustomImages(S.images);
-    toast(`已给「${d.nick}」换上新图片`);
+    toast(`已给「${d.label}」换上新图片`);
     render();
   } catch (e) { toast(`换图片失败：${e}`, true); }
 }
@@ -141,9 +148,29 @@ async function clearImage(d) {
     if (api.inApp) await api.clearDeviceImage(d.key);
     delete S.images[d.key];
     setCustomImages(S.images);
-    toast(`「${d.nick}」恢复默认图片`);
+    toast(`「${d.label}」恢复默认图片`);
     render();
   } catch (e) { toast(`恢复失败：${e}`, true); }
+}
+
+/** 给设备改名；空名字或和设备名一样表示恢复设备名。 */
+async function renameDevice(d, name) {
+  name = (name ?? "").trim().slice(0, 40);
+  const value = name && name !== d.name ? name : null;
+  try {
+    if (api.inApp) {
+      await api.setDeviceName(d.key, value);
+      S.settings.names = { ...S.settings.names };
+      if (value) S.settings.names[d.key] = value; else delete S.settings.names[d.key];
+    } else {
+      const map = { ...(store.get("names") ?? {}) };
+      if (value) map[d.key] = value; else delete map[d.key];
+      store.set("names", map);
+    }
+    relabel();
+    toast(value ? `已改名为「${value}」` : `已恢复设备名「${d.name}」`);
+    render();
+  } catch (e) { toast(`改名失败：${e}`, true); }
 }
 
 async function setAlert(threshold) {
@@ -167,7 +194,7 @@ function render() {
   const ctx = {
     devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
-    go, refresh, imageEl: null, loadHistory, pickImage, clearImage, copyUnrecognized: api.inApp ? copyUnrecognized : null,
+    go, refresh, imageEl: null, loadHistory, pickImage, clearImage, renameDevice, copyUnrecognized: api.inApp ? copyUnrecognized : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,

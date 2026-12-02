@@ -1,6 +1,6 @@
-// 布局「角色选择」：设备站在中间展台上，左右箭头或底部头像切换，右侧常驻设置面板。
+// 布局「展台」：所选设备展示在中间，左右箭头或底部缩略图切换，右侧常驻设置面板。
 import { h } from "../dom.js";
-import { pct, pctText, typeText, isLow } from "../model.js";
+import { pct, pctText, typeText, isLow, subtitle } from "../model.js";
 import { deviceImage } from "../images.js";
 import { emptyState, tabs } from "./common.js";
 
@@ -21,12 +21,12 @@ export function render(root, ctx) {
       h("div.sel-logo", { part: "logo" }, h("b", {}, "STAR"), h("span", {}, "✦"), h("b", {}, "PIVOT")),
       h("div.row", {},
         h("span.chip", { part: "chip" }, `在线 ${devs.filter((x) => x.online !== false).length}`),
-        low.length ? h("span.chip", { part: "chip", state: "low-battery" }, `${low.map((x) => x.nick).join("、")} 电量低`) : null)),
+        low.length ? h("span.chip", { part: "chip", state: "low-battery" }, `${low.map((x) => x.label).join("、")} 电量低`) : null)),
     h("main.sel-main", {},
       h("section.sel-stage", { part: "select-stage" },
         h("button.sel-arrow", { "aria-label": "上一个", onclick: () => pick(i - 1) }, "‹"),
         h("div.sel-hero", {},
-          h("div.sel-name", {}, h("span.tag", { part: "tag" }, typeText[d.type]), h("h1", {}, d.nick), h("p", {}, `${d.brand} ${d.name}`)),
+          h("div.sel-name", {}, h("span.tag", { part: "tag" }, typeText[d.type]), h("h1", {}, d.label), h("p", {}, subtitle(d))),
           figure,
           h("div.sel-pedestal", { "aria-hidden": "true" }, h("i"), h("i"), h("i")),
           h("div.sel-hp", { part: "card" }, h("span", {}, "BATTERY"), ctx.widgets.battery(d))),
@@ -35,7 +35,7 @@ export function render(root, ctx) {
     h("nav.sel-roster", { part: "device-list", "aria-label": "设备" }, devs.map((x) =>
       h("button.sel-slot", { part: "device-item", state: [x === d && "selected", isLow(x) && "low-battery", x.online === false && "offline"], title: x.name, onclick: () => ctx.select(x) },
         h("div.sel-diamond", {}, h("div.sel-diamond-in", {}, deviceImage(x))),
-        h("span.sel-slot-name", {}, x.nick),
+        h("span.sel-slot-name", {}, x.label),
         h("span.sel-slot-bar", {}, h("i", { style: { width: pct(x) + "%" } })),
         h("span.sr-only", {}, pctText(x)))))));
 }

@@ -1,4 +1,4 @@
-/* 布局「角色选择」的结构样式 */
+/* 布局「展台」（id: select）的结构样式 */
 .sel { position: relative; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
 .sel-bg { position: absolute; inset: 0; background: var(--paper); overflow: hidden; }
 .sel-dots { position: absolute; right: 0; top: 0; bottom: 0; width: 45%; background: radial-gradient(circle, color-mix(in srgb, var(--ink) 12%, transparent) 1.6px, transparent 2px) 0 0 / 12px 12px;

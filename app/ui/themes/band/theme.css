@@ -1,6 +1,6 @@
-/* 主题「乐队」的装饰。
+/* 主题「拼贴」的装饰（主题 id 仍是 band，保持已保存的偏好可用）。
    只使用公开接口：主题变量 + [data-part] / [data-state] / body[data-layout]，不依赖内部类名。
-   风格：演出海报和手工拼贴（胶带、网点、几何色块、拨片）。 */
+   风格：手工拼贴（胶带、网点、几何色块）。 */
 
 /* 纸张颗粒 */
 [data-part=app]::before {
@@ -29,7 +29,7 @@ body[data-layout=setlist] [data-part=device-item][data-state~=selected] b { just
 [data-part=vn-name] { transform: rotate(-2deg); box-shadow: 3px 3px 0 var(--accent); border-radius: 3px; }
 [data-part=tag] { transform: rotate(-2deg); border-radius: 2px; box-shadow: 3px 3px 0 var(--device-color, var(--accent)); }
 [data-part=stamp] { transform: rotate(-6deg); }
-[data-part=choice]::before { content: "♪ "; opacity: .55; }
+[data-part=choice]::before { content: "› "; opacity: .55; }
 [data-part=logo] { letter-spacing: 4px; }
 
 /* 拍立得和胶带 */
@@ -39,7 +39,7 @@ body[data-layout=setlist] [data-part=device-item][data-state~=selected] b { just
 [data-part=tape] + [data-part=tape] { left: auto; top: auto; right: -20px; bottom: 30px; transform: rotate(-30deg); background: color-mix(in srgb, var(--accent) 55%, transparent); }
 [data-part=setlist-profile] [data-part=device-image]::before { content: ""; position: absolute; inset: -18px; background: radial-gradient(circle, color-mix(in srgb, var(--ink) 10%, transparent) 1.4px, transparent 1.8px) 0 0 / 10px 10px; }
 
-/* 演出歌单的页签做成拨片形状 */
+/* 列表布局的页签做成圆润的形状 */
 body[data-layout=setlist] [data-part=tab] { height: 46px; border-width: 2px; border-radius: 46% 46% 50% 50% / 40% 40% 60% 60%; }
 body[data-layout=setlist] [data-part=tab]:hover { transform: translateY(-2px) rotate(-2deg); }
 

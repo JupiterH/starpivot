@@ -1,4 +1,4 @@
-/* 布局「演出歌单」的结构样式 */
+/* 布局「列表」（id: setlist）的结构样式 */
 .set { position: relative; height: 100vh; overflow-y: auto; padding: 24px 32px 80px; }
 .set > * { max-width: 1180px; margin-left: auto; margin-right: auto; }
 .set-deco { position: absolute; inset: 0; pointer-events: none; }
