@@ -1,7 +1,7 @@
 //! 罗技 HID++ 驱动：接收器（Unifying / Bolt / LIGHTSPEED / Nano / 直通）、USB 线、蓝牙和 G 系列耳机。
 //! 协议细节在 hidpp crate 里，这里负责找设备、缓存身份、处理睡眠和改设置。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hidpp::device::{Device, DeviceKind, Error as HidppError, LedZone, Presence, PING_TIMEOUT_ASLEEP, PING_TIMEOUT_FIRST};
 use hidpp::transport::{discover_in, Endpoint, EndpointKind, LOGITECH_VID};
@@ -31,6 +31,8 @@ pub struct Logitech {
     slots: HashMap<SlotId, Slot>,
     /// 上一轮返回的设备 key → 槽位，改设置时用。
     keys: HashMap<String, SlotId>,
+    /// 读不出配对寄存器的接收器：以后直接逐个 ping，不再每轮白等寄存器超时。
+    no_pairing: HashSet<String>,
 }
 
 impl Driver for Logitech {
@@ -47,12 +49,17 @@ impl Driver for Logitech {
             // 已经不存在的接口，丢掉它的缓存
             let alive: Vec<&String> = self.endpoints.iter().map(|e| &e.instance).collect();
             self.slots.retain(|(inst, _), _| alive.contains(&inst));
+            self.no_pairing.retain(|inst| alive.contains(&inst));
         }
         self.keys.clear();
         let mut out = Vec::new();
         for ep in &self.endpoints {
             // 接收器优先读配对寄存器，只问真正配对了的槽位
-            let slots: Vec<(u8, Option<u32>)> = match ep.paired_slots() {
+            let paired = if self.no_pairing.contains(&ep.instance) { None } else { ep.paired_slots() };
+            if paired.is_none() && ep.is_receiver() {
+                self.no_pairing.insert(ep.instance.clone());
+            }
+            let slots: Vec<(u8, Option<u32>)> = match paired {
                 Some(paired) => paired.iter().map(|p| (p.index, p.serial)).collect(),
                 None => ep.candidate_slots().into_iter().map(|i| (i, None)).collect(),
             };
