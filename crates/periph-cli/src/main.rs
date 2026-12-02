@@ -2,6 +2,7 @@
 //!   periph list                         列出所有驱动读到的设备、电量、DPI、灯区
 //!   periph families                     列出内置和用户的设备数据
 //!   periph dpi <数值> [--name 关键字]    设置 DPI
+//!   periph rate <Hz> [--name 关键字]     设置回报率
 //!   periph led static <RRGGBB> [--name 关键字]
 //!   periph led breathe <RRGGBB> [周期ms] [--name 关键字]
 //!   periph led cycle [周期ms] [--name 关键字]
@@ -37,6 +38,11 @@ fn main() {
             .and_then(|v| v.parse().ok())
             .ok_or("用法：periph dpi <数值>".to_string())
             .and_then(|v| apply(&user_dir, name_filter.as_deref(), Setting::Dpi(v))),
+        Some("rate") => args
+            .get(1)
+            .and_then(|v| v.parse().ok())
+            .ok_or("用法：periph rate <Hz>".to_string())
+            .and_then(|v| apply(&user_dir, name_filter.as_deref(), Setting::ReportRate(v))),
         Some("led") => parse_effect(&args[1..]).and_then(|e| apply(&user_dir, name_filter.as_deref(), Setting::Effect(e))),
         Some(other) => Err(format!("不认识的命令：{other}")),
     };

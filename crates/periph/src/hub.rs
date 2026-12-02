@@ -16,6 +16,8 @@ use crate::model::{DeviceInfo, Setting, now};
 const RESCAN_AFTER: Duration = Duration::from_secs(10 * 60);
 /// 一台设备这一轮没出现时，最多保留多久（灰色显示上次的读数）。
 const KEEP_MISSING: u64 = 10 * 60;
+/// 只补漏的驱动：前面的驱动已经读到的同一设备（VID/PID 相同），它们就不再显示。
+const GAP_FILLERS: [&str; 2] = ["system", "usb"];
 
 pub struct Hub {
     api: HidApi,
@@ -140,13 +142,12 @@ impl Hub {
         let mut hid_ids: HashSet<(u16, u16)> = HashSet::new();
         for (i, d) in self.drivers.iter_mut().enumerate() {
             for mut info in d.poll(&ctx) {
-                // 系统电量只补漏：HID 驱动已经读到的同一设备不再重复显示
-                if info.driver == "system" && info.vid.zip(info.pid).is_some_and(|id| hid_ids.contains(&id)) {
+                // 系统电量和 USB 有线外设只补漏：前面的驱动已经读到的同一设备不再重复显示
+                let gap_filler = GAP_FILLERS.contains(&info.driver);
+                if gap_filler && info.vid.zip(info.pid).is_some_and(|id| hid_ids.contains(&id)) {
                     continue;
                 }
-                if info.driver != "system"
-                    && let Some(id) = info.vid.zip(info.pid)
-                {
+                if !gap_filler && let Some(id) = info.vid.zip(info.pid) {
                     hid_ids.insert(id);
                 }
                 // 两个驱动给出同一个 key 时，后来的加个后缀，不互相覆盖
@@ -303,6 +304,17 @@ mod tests {
             vec![dev("system", "sys-same", Some((0x046D, 0xB023))), dev("system", "sys-other", Some((0x004C, 0x0269)))];
         let keys: Vec<String> = hub(&[&hid, &sys]).hub.poll(false).into_iter().map(|d| d.key).collect();
         assert_eq!(keys, vec!["logi", "sys-other"]);
+    }
+
+    #[test]
+    fn usb_wired_devices_only_fill_gaps() {
+        // 有线 NJ98 已由 rongyuan 读到，USB 有线外设驱动看到的同一台不再显示；别的有线设备照常显示
+        let (ry, usb) = (FakeDriver::default(), FakeDriver::default());
+        *ry.out.lock().unwrap() = vec![dev("rongyuan", "nj98", Some((0x3151, 0x4015)))];
+        *usb.out.lock().unwrap() =
+            vec![dev("usb", "usb-nj98", Some((0x3151, 0x4015))), dev("usb", "usb-hyperx", Some((0x03F0, 0x0C91)))];
+        let keys: Vec<String> = hub(&[&ry, &usb]).hub.poll(false).into_iter().map(|d| d.key).collect();
+        assert_eq!(keys, vec!["nj98", "usb-hyperx"]);
     }
 
     #[test]

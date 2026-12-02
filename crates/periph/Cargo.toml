@@ -10,3 +10,15 @@ hidpp = { path = "../hidpp" }
 hidapi = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Windows 系统蓝牙电量（WinRT GATT 电池服务）；版本和 Tauri 用的一致，不多编一份
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Devices_Bluetooth",
+  "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Enumeration",
+  "Storage_Streams",
+] }
+windows-future = "0.3"
