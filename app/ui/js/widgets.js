@@ -1,6 +1,6 @@
 // 三种布局共用的控件。结构和交互在这里，外观由布局 CSS + 主题决定。
 import { h, put, toast } from "./dom.js";
-import { pct, pctText, typeText } from "./model.js";
+import { pct, pctText, typeText, isLow } from "./model.js";
 import { NJ98 } from "./keyboards/nj98.js";
 
 const KEYBOARD_LAYOUTS = { nj98: NJ98 };
@@ -27,8 +27,9 @@ export function slider(label, { min, max, step, value, fmt = (v) => v, onInput =
 export function battery(d) {
   if (!d.battery) return h("div.battery", { part: "battery" }, h("div.battery-num", {}, "—"), h("div.battery-sub", {}, "读不到电量"));
   const p = pct(d);
-  const level = p <= 10 ? "critical" : p <= 20 ? "low" : "ok";
-  const sub = [d.battery.charging ? "充电中" : d.battery.full ? "已充满" : "使用电池", d.battery.mv ? `${(d.battery.mv / 1000).toFixed(2)} V` : null];
+  const level = isLow(d) ? (p <= 10 ? "critical" : "low") : "ok";
+  const sub = [d.online === false ? "离线，显示上次的读数" : d.battery.charging ? "充电中" : d.battery.full ? "已充满" : "使用电池",
+    d.battery.mv ? `${(d.battery.mv / 1000).toFixed(2)} V` : null];
   return h("div.battery", { part: "battery", state: [level !== "ok" && "low-battery", level === "critical" && "critical", d.battery.charging && "charging"], "data-level": level },
     h("div.battery-num", {}, pctText(d), d.battery.charging ? h("span.bolt", {}, "⚡") : null),
     h("div.battery-bar", {}, h("div.battery-fill", { style: { width: p + "%" } })),
@@ -38,13 +39,14 @@ export function battery(d) {
 /** 电平表样式的电量格。 */
 export function meter(d, n = 12) {
   const p = pct(d), lit = Math.round((p / 100) * n);
-  return h("div.meter", { part: "meter", state: p <= 20 ? "low-battery" : null },
+  return h("div.meter", { part: "meter", state: isLow(d) ? "low-battery" : null },
     Array.from({ length: n }, (_, k) => h("i", { state: k < lit ? "on" : null })));
 }
 
 export function info(d) {
   const rows = [["类型", typeText[d.type]], ["品牌", d.brand], ["连接", d.conn], ["这台电脑", d.host],
-    d.rate ? ["回报率", d.rate.current + " Hz"] : null, d.dpi ? ["DPI", d.dpi.current] : null];
+    d.rate ? ["回报率", d.rate.current + " Hz"] : null, d.dpi ? ["DPI", d.dpi.current] : null,
+    d.source ? ["读数来源", d.source] : null];
   return h("dl.info", { part: "info" }, rows.filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))));
 }
 
@@ -111,14 +113,17 @@ export function keyPainter(L, ctx) {
     keys.map((k) => {
       const el = h("button.kb-key", { part: k.knob ? "knob" : "key", title: k.name,
         style: { left: (k.x / W) * 100 + "%", top: (k.y / H) * 100 + "%", width: (k.w / W) * 100 + "%", height: (k.h / H) * 100 + "%" },
-        onpointerdown: (e) => { if (k.knob) return; e.preventDefault(); painting = true; paint(el, k); },
+        onpointerdown: (e) => {
+          if (k.knob) return;
+          e.preventDefault(); painting = true; paint(el, k);
+          // 只在这次按下期间监听松开，松开后自动移除，重画页面不会累积监听器
+          window.addEventListener("pointerup", () => (painting = false), { once: true });
+        },
         onpointerenter: () => { if (painting && !k.knob) paint(el, k); },
       }, k.knob ? "" : label(k.name));
       el._k = k; style(el, k);
       return el;
     }));
-  const stop = () => (painting = false);
-  window.addEventListener("pointerup", stop);
   const restyle = () => board.querySelectorAll(".kb-key").forEach((el) => style(el, el._k));
   const fill = (codes) => { for (const c of codes) erase ? delete pic()[c] : (pic()[c] = brush); restyle(); ctx.onLight(null); };
   const byName = (re) => keys.filter((k) => !k.knob && re.test(k.name)).map((k) => k.code);
