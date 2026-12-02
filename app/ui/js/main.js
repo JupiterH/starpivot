@@ -124,7 +124,7 @@ async function copyUnrecognized() {
 }
 
 // ---------- 设备图片和 3D 模型 ----------
-const applyDisplay = () => setDisplay(store.get("display") ?? "3d", store.get("autoRotate") ?? true);
+const applyDisplay = () => setDisplay(store.get("display") ?? "3d", store.get("autoRotate") ?? false);
 applyDisplay();
 const MAX_IMAGE = 8 * 1024 * 1024;
 

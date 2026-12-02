@@ -28,14 +28,10 @@
 .sel-pedestal { position: absolute; bottom: 15%; left: 50%; transform: translateX(-50%); width: min(max(420px, 36vw), 72%); aspect-ratio: 4 / 1; }
 .sel-pedestal i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--ink) 25%, transparent); }
 .sel-pedestal i:nth-child(1) { background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 35%, transparent), transparent); }
-/* 转盘：一个正圆的虚线环放倒在地面上（rotateX 75.5° 正好压成和底座一样的 4:1 椭圆），在这个平面里自转。
-   椭圆本身的形状和位置不变，只有虚线沿着椭圆流动；不会像整体旋转一个扁椭圆那样歪斜、伸出底座。 */
+/* 转盘：一个正圆的虚线环放倒在地面上（rotateX 75.5° 正好压成和底座一样的 4:1 椭圆），在这个平面里转。
+   转的角度 --dev3d-turn 由 3D 视图每帧给出（device3d.js），和模型同步：模型自转、被拖动时跟着转，模型不动它也不动。 */
 .sel-pedestal i:nth-child(2) { inset: auto; left: 18%; top: 50%; width: 64%; aspect-ratio: 1; border-width: 1.5px; border-style: dashed;
-  border-color: color-mix(in srgb, var(--ink) 30%, transparent); transform: translateY(-50%) rotateX(75.52deg); animation: pedestal-turn 30s linear infinite; }
-@keyframes pedestal-turn {
-  from { transform: translateY(-50%) rotateX(75.52deg) rotate(0deg); }
-  to { transform: translateY(-50%) rotateX(75.52deg) rotate(360deg); }
-}
+  border-color: color-mix(in srgb, var(--ink) 30%, transparent); transform: translateY(-50%) rotateX(75.52deg) rotate(var(--dev3d-turn, 0deg)); }
 .sel-pedestal i:nth-child(3) { inset: -10%; border-width: 1px; opacity: .6; }
 .sel-hp { position: absolute; bottom: 4%; left: 50%; transform: translateX(-50%); width: min(320px, 60%); display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center;
   background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 8px 14px; }

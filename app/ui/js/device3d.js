@@ -36,7 +36,8 @@ function createViewer() {
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.enablePan = false;
-  controls.autoRotateSpeed = 1.6;
+  // 按真实时间转（update 传入帧间隔）：约 50 秒一圈，和显示器刷新率无关（原来按帧算，165Hz 屏上快近 3 倍）
+  controls.autoRotateSpeed = 1.2;
   controls.minPolarAngle = 0.15;
   controls.maxPolarAngle = Math.PI / 2 + 0.25;
 
@@ -46,7 +47,7 @@ function createViewer() {
   const v = {
     renderer, scene, camera, controls, glowLight, shadow,
     root: null, glowMats: [], softMats: [], model: null, d: null, container: null, resize: null,
-    autoRotate: true, running: false, dirty: true, interacting: false, lastFrame: 0,
+    autoRotate: false, running: false, dirty: true, interacting: false, lastFrame: 0, prevT: 0, turn0: 0,
   };
   controls.addEventListener("change", () => { v.dirty = true; kick(); });
   controls.addEventListener("start", () => { v.interacting = true; kick(); });
@@ -376,9 +377,9 @@ function frame(v, type) {
   v.spin = type !== "keyboard";
   const halfW = v.spin ? rXZ : size.x / 2;
   const halfD = v.spin ? rXZ : size.z / 2;
-  // 鼠标从右前方斜上看，能看到左右键、滚轮和侧面
+  // 鼠标默认从正前方稍高处看（前方是 -z），左右键、滚轮一眼看全
   const dir = type === "keyboard" ? new THREE.Vector3(0, 1.0, 1.4) : type === "headset" ? new THREE.Vector3(0.9, 0.35, 1.3)
-    : type === "mouse" ? new THREE.Vector3(1.3, 0.95, -1.2) : new THREE.Vector3(1.2, 0.9, 1.5);
+    : type === "mouse" ? new THREE.Vector3(0, 0.8, -1) : new THREE.Vector3(1.2, 0.9, 1.5);
   dir.normalize();
   const elev = Math.asin(dir.y);
   const vHalf = THREE.MathUtils.degToRad(v.camera.fov / 2);
@@ -393,6 +394,7 @@ function frame(v, type) {
   v.camera.far = dist * 10;
   v.camera.updateProjectionMatrix();
   v.controls.update();
+  v.turn0 = v.controls.getAzimuthalAngle(); // 取景后的朝向算作转盘的 0°
   // 影子不能比取景范围大：太大时近处那一截超出画布，下边缘会切出一条硬边
   v.shadow.scale.setScalar(rXZ * 1.6);
   v.shadow.position.set(center.x, box.min.y - 0.005, center.z);
@@ -445,7 +447,10 @@ function loop(t) {
   const v = V;
   if (!v.container?.isConnected) { v.running = false; return; }
   v.controls.autoRotate = v.autoRotate && v.spin && !reducedMotion();
-  const moving = v.controls.update(); // 阻尼、自动旋转时返回 true
+  const dt = v.prevT ? Math.min((t - v.prevT) / 1000, 0.1) : 0; // 秒；切回窗口时不会一下转一大截
+  v.prevT = t;
+  const moving = v.controls.update(dt); // 阻尼、自动旋转时返回 true
+  publishTurn(v);
   const anim = animatedLight(v.d);
   // 最多 30 帧/秒，够平滑也省电
   if (t - v.lastFrame >= 33 || v.dirty) {
@@ -455,7 +460,17 @@ function loop(t) {
     v.dirty = false;
   }
   if (moving || anim || v.interacting || v.controls.autoRotate) requestAnimationFrame(loop);
-  else v.running = false;
+  else { v.running = false; v.prevT = 0; }
+}
+
+/**
+ * 把模型转过的角度交给页面（CSS 变量 --dev3d-turn），底座的虚线转盘跟着同步转：
+ * 自动旋转、用鼠标拖动都一样，模型不动转盘也不动。
+ * 相机绕竖直轴转 +θ，看起来是地面转了 -θ；放倒在地面上的 CSS 圆环 rotate(+θ) 正好是这个方向。
+ */
+function publishTurn(v) {
+  const deg = THREE.MathUtils.radToDeg(v.controls.getAzimuthalAngle() - v.turn0);
+  document.documentElement.style.setProperty("--dev3d-turn", `${deg.toFixed(2)}deg`);
 }
 
 // ---------- 对外 ----------
@@ -478,7 +493,7 @@ export function invalidate() {
  * 在 container 里显示设备 d。modelUrl 是用户自选的 .glb（没有就用内置模型）。
  * 返回 Promise，模型加载失败时 reject，调用方保留 2D 图片。
  */
-export async function mount(container, d, modelUrl, { autoRotate = true } = {}) {
+export async function mount(container, d, modelUrl, { autoRotate = false } = {}) {
   V ??= createViewer();
   const v = V;
   v.autoRotate = autoRotate;
