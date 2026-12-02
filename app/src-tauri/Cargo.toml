@@ -1,0 +1,13 @@
+[package]
+name = "starpivot"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+hidpp = { path = "../../crates/hidpp" }
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+serde = { version = "1", features = ["derive"] }

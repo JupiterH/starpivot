@@ -1,0 +1,12 @@
+[package]
+name = "periph-cli"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "periph"
+path = "src/main.rs"
+
+[dependencies]
+hidpp = { path = "../hidpp" }

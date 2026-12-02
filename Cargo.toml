@@ -1,0 +1,3 @@
+[workspace]
+resolver = "2"
+members = ["crates/hidpp", "crates/periph-cli", "app/src-tauri"]

@@ -1,0 +1,12 @@
+# 构建产物
+target/
+node_modules/
+app/src-tauri/gen/
+
+# 厂商产品图：版权归厂商，不随仓库分发
+app/ui/assets/devices/
+
+# 本地文件
+prototype/
+.claude/
+.DS_Store
