@@ -7,7 +7,9 @@
 //!
 //! 对外只有 [`Hub`]：`poll` 读一轮全部设备，`apply` 按设备 key 修改设置。
 
+pub mod alerts;
 pub mod drivers;
+pub mod history;
 pub mod hub;
 pub mod model;
 

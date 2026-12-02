@@ -2,7 +2,8 @@
 //
 // 界面设备模型：
 // { key, model, type: "mouse"|"keyboard"|"pad"|"headset"|"other", brand, name, nick, conn, host,
-//   online（false = 睡眠或关机，读数是上次的）, source（读数来源）,
+//   online（false = 睡眠或关机，读数是上次的）, source（读数来源）, seenAt（最后读到的 Unix 秒）,
+//   eta: { minutes, charging, current } | null（剩余时间 / 充满时间估算）,
 //   battery: { pct, level(0~4，只给档位的设备), charging, mv },
 //   dpi: { current, min, max, step, list } | null,
 //   rate: { current, choices } | null,
@@ -39,12 +40,16 @@ export function fromBackend(r, host) {
     host,
     online: r.online !== false,
     source: r.source ?? "",
+    seenAt: r.seen_at ?? null,
+    eta: r.eta ?? null,
     battery: b ? {
       pct: b.percent ?? null,
       level: b.percent == null ? ({ Critical: 1, Low: 2, Good: 3, Full: 4 })[b.level] ?? null : null,
       charging: b.state === "Charging",
       full: b.state === "Full",
       mv: b.millivolts ?? null,
+      // 由电压换算的百分比只是估计，显示时加「≈」
+      approx: b.millivolts != null,
     } : null,
     dpi: r.dpi && (choices.Range || choices.List?.length) ? {
       current: r.dpi.current,
@@ -65,7 +70,7 @@ export function fromBackend(r, host) {
 export const pct = (d) => (d.battery ? d.battery.pct ?? [5, 15, 35, 65, 100][d.battery.level ?? 0] : 0);
 export const pctText = (d) => {
   if (!d.battery) return d.online === false ? "离线" : "—";
-  const t = d.battery.pct != null ? `${d.battery.pct}%` : ["空", "很低", "低", "中", "高"][d.battery.level ?? 0];
+  const t = d.battery.pct != null ? `${d.battery.approx ? "≈" : ""}${d.battery.pct}%` : ["空", "很低", "低", "中", "高"][d.battery.level ?? 0];
   return d.online === false ? `${t} · 离线` : t;
 };
 /** 电量低：有百分比按 ≤20% 算；只报档位的设备，档位是「低」或「很低」就算。 */
@@ -74,6 +79,26 @@ export const isLow = (d) => {
   if (!b) return false;
   return b.pct != null ? b.pct <= 20 : (b.level ?? 0) <= 2;
 };
+/** 读数是多久以前的，例如「3 分钟前」；读数不到 90 秒算新鲜，返回 null。 */
+export function ageText(d, now = Date.now() / 1000) {
+  if (!d.seenAt) return null;
+  const s = Math.max(0, now - d.seenAt);
+  if (s < 90) return null;
+  if (s < 3600) return `${Math.round(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.round(s / 3600)} 小时前`;
+  return `${Math.round(s / 86400)} 天前`;
+}
+
+/** 剩余时间文字，例如「预计还能用约 12 小时」「约 40 分钟充满」。 */
+export function etaText(d) {
+  const e = d.eta;
+  if (!e) return null;
+  const m = e.minutes;
+  const span = m < 90 ? `${m} 分钟` : m < 48 * 60 ? `${Math.round(m / 60)} 小时` : `${Math.round(m / 1440)} 天`;
+  if (e.charging) return `约 ${span}充满`;
+  return `预计还能用约 ${span}${e.current ? "" : "（按过去几天的平均速度）"}`;
+}
+
 export const typeText = { mouse: "鼠标", keyboard: "键盘", pad: "手柄", headset: "耳机", other: "外设" };
 
 /** 灯光设置 → 后端的 Effect 结构。常亮没有亮度参数，按亮度缩放颜色。 */

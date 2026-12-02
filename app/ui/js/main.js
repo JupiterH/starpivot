@@ -4,7 +4,7 @@ import * as api from "./api.js";
 import * as store from "./store.js";
 import * as W from "./widgets.js";
 import { fromBackend, effectOf } from "./model.js";
-import { demoDevices } from "./demo.js";
+import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
 import { drawPicker } from "./picker.js";
 import * as vn from "./layouts/vn.js";
@@ -17,7 +17,8 @@ const LAYOUTS = {
   setlist: { name: "演出歌单", desc: "编号列出设备，右侧成员介绍", render: setlist.render },
 };
 
-const S = { devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac" };
+const S = { devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
+  settings: { low_battery_alert: 20 } };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
 
@@ -89,6 +90,34 @@ const actions = {
   },
 };
 
+/** 电量历史：演示设备用生成的数据，真实设备向后端要。 */
+const loadHistory = (d) => (d.demo ? Promise.resolve(demoHistory(d)) : api.deviceHistory(d.key, 24));
+
+/** 复制到剪贴板（webview 没有剪贴板权限时退回旧办法）。 */
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return; } catch { /* 退回下面的办法 */ }
+  const ta = Object.assign(document.createElement("textarea"), { value: text });
+  document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
+}
+
+/** 把没识别的设备信息复制下来，用来申请支持（不含序列号和系统路径）。 */
+async function copyUnrecognized() {
+  try {
+    const text = await api.unrecognizedDevices();
+    await copyText(text);
+    toast("已复制没识别的设备信息，可以贴到 GitHub issue 里申请支持");
+  } catch (e) { toast(`复制失败：${e}`, true); }
+}
+
+async function setAlert(threshold) {
+  try {
+    await api.setLowBatteryAlert(threshold);
+    S.settings.low_battery_alert = threshold;
+    toast(threshold == null ? "已关闭低电量提醒" : `电量降到 ${threshold}% 时提醒`);
+  } catch (e) { toast(`保存失败：${e}`, true); }
+  render();
+}
+
 // ---------- 渲染 ----------
 const selected = () => S.devices.find((d) => d.key === S.selKey) ?? null;
 const currentTheme = () => S.themes.find((t) => t.id === store.get("theme")) ?? S.themes[0];
@@ -101,7 +130,7 @@ function render() {
   const ctx = {
     devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
-    go, refresh, imageEl: null,
+    go, refresh, imageEl: null, loadHistory, copyUnrecognized: api.inApp ? copyUnrecognized : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
@@ -118,6 +147,7 @@ function render() {
     onTheme: (id) => { store.set("theme", id); applyTheme(currentTheme()); render(); },
     onDemo: (on) => { store.set("demo", on); refresh(); },
     onOpenDir: () => api.openThemesDir().catch((e) => toast(`打不开主题文件夹：${e}`, true)),
+    alert: S.settings.low_battery_alert, onAlert: setAlert, onCopyUnrecognized: copyUnrecognized,
     onOpenDevicesDir: () => api.openDevicesDir().catch((e) => toast(`打不开设备数据文件夹：${e}`, true)),
     onReload: reloadThemes,
   });
@@ -143,6 +173,7 @@ window.addEventListener("keydown", (e) => {
   window.__uiLog?.("main start");
   S.host = await api.hostOs();
   S.deviceProblems = await api.deviceDataProblems().catch(() => []);
+  S.settings = await api.getSettings().catch(() => S.settings);
   await reloadThemes();
   api.onDevices(onBackend);
   await refresh();

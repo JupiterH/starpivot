@@ -1,5 +1,6 @@
 // 「外观」面板：选布局、选主题、演示模式、主题文件夹。
 import { h, put } from "./dom.js";
+import { seg } from "./widgets.js";
 
 /** 布局示意小图：几个色块表示布局结构。 */
 const SKETCH = {
@@ -35,8 +36,12 @@ export function drawPicker(o) {
     o.inApp ? h("div.row", {},
       h("button.btn.small", { part: "button", onclick: o.onOpenDir }, "打开主题文件夹"),
       h("button.btn.small", { part: "button", onclick: o.onReload }, "重新载入主题")) : null,
+    o.inApp ? h("div.picker-title", {}, "低电量提醒", h("small", {}, "每台设备每次放电只提醒一次")) : null,
+    o.inApp ? seg([[null, "关闭"], [10, "10%"], [15, "15%"], [20, "20%"], [30, "30%"]], o.alert, o.onAlert) : null,
     o.inApp ? h("div.picker-title", {}, "设备数据", h("small", {}, "放 JSON 描述文件，重启后生效")) : null,
-    o.inApp ? h("div.row", {}, h("button.btn.small", { part: "button", onclick: o.onOpenDevicesDir }, "打开设备数据文件夹")) : null,
+    o.inApp ? h("div.row", {},
+      h("button.btn.small", { part: "button", onclick: o.onOpenDevicesDir }, "打开设备数据文件夹"),
+      h("button.btn.small", { part: "button", onclick: o.onCopyUnrecognized }, "复制没识别的设备信息")) : null,
     o.deviceProblems?.length ? h("div.picker-errors", {}, h("b", {}, "有设备数据没能加载："), o.deviceProblems.map((e) => h("div", {}, e))) : null,
     h("label.picker-demo", {},
       h("input", { type: "checkbox", checked: o.demo, disabled: !o.inApp, onchange: (e) => o.onDemo(e.target.checked) }),

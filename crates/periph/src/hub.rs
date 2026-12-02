@@ -1,12 +1,14 @@
 //! Hub：持有共享的 HID 设备列表和驱动链，合并各驱动的结果。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hidapi::HidApi;
 
 use crate::drivers::{self, ApplyError, Ctx, Driver};
+use crate::history::{History, Point};
 use crate::model::{now, DeviceInfo, Setting};
 
 /// 设备列表最长复用多久就重新枚举一次。枚举要打开系统里所有 HID 设备，
@@ -23,6 +25,7 @@ pub struct Hub {
     known: HashMap<String, (usize, DeviceInfo)>,
     /// 设备第一次出现的顺序，让列表顺序保持稳定。
     order: Vec<String>,
+    history: History,
 }
 
 impl Hub {
@@ -33,7 +36,80 @@ impl Hub {
 
     pub fn with_drivers(drivers: Vec<Box<dyn Driver>>) -> Result<Self, String> {
         let api = HidApi::new().map_err(|e| e.to_string())?;
-        Ok(Self { api, enumerated_at: Instant::now(), drivers, known: HashMap::new(), order: Vec::new() })
+        Ok(Self {
+            api,
+            enumerated_at: Instant::now(),
+            drivers,
+            known: HashMap::new(),
+            order: Vec::new(),
+            history: History::in_memory(),
+        })
+    }
+
+    /// 把电量历史存到这个文件（启动时加载已有的）。
+    pub fn with_history_file(mut self, path: &Path) -> Self {
+        self.history = History::load(path);
+        self
+    }
+
+    /// 某台设备最近 `hours` 小时的电量历史。
+    pub fn history(&self, key: &str, hours: u64) -> Vec<Point> {
+        self.history.points(key, now().saturating_sub(hours * 3600))
+    }
+
+    /// 重新枚举 HID 设备，返回设备列表的指纹（路径集合的哈希）。
+    /// 指纹变了说明有设备插拔，调用方可以马上读一轮。
+    pub fn hid_fingerprint(&mut self) -> u64 {
+        self.rescan();
+        let mut paths: Vec<String> = self.api.device_list().map(|d| d.path().to_string_lossy().into_owned()).collect();
+        paths.sort();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        paths.hash(&mut h);
+        h.finish()
+    }
+
+    /// 没被任何驱动认出来的 USB / 蓝牙 HID 设备，整理成一段文字，方便用户申请支持。
+    /// 只含厂商 ID、产品 ID、产品名、接口号和用途页，不含序列号和系统路径。
+    pub fn unrecognized_report(&self) -> String {
+        let known: HashSet<(u16, u16)> = self.known.values().filter_map(|(_, d)| d.vid.zip(d.pid)).collect();
+        // (vid, pid) → (产品名, 厂商名, 总线, 接口号和用途页)
+        let mut groups: BTreeMap<(u16, u16), (String, String, &'static str, Vec<String>)> = BTreeMap::new();
+        for info in self.api.device_list() {
+            let id = (info.vendor_id(), info.product_id());
+            let bus = match info.bus_type() {
+                hidapi::BusType::Usb => "USB",
+                hidapi::BusType::Bluetooth => "蓝牙",
+                _ => continue,
+            };
+            if id.0 == 0 || known.contains(&id) {
+                continue;
+            }
+            let g = groups.entry(id).or_insert_with(|| {
+                (
+                    info.product_string().unwrap_or("").to_string(),
+                    info.manufacturer_string().unwrap_or("").to_string(),
+                    bus,
+                    Vec::new(),
+                )
+            });
+            let coll = format!("接口 {} 用途页 {:04X}:{:04X}", info.interface_number(), info.usage_page(), info.usage());
+            if !g.3.contains(&coll) {
+                g.3.push(coll);
+            }
+        }
+        let mut out = format!(
+            "星枢 {} · {} · 没有识别的 HID 设备 {} 个\n",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            groups.len()
+        );
+        for ((vid, pid), (product, maker, bus, colls)) in groups {
+            out += &format!("\n{vid:04X}:{pid:04X}  {product}  （{maker}，{bus}）\n");
+            for c in colls {
+                out += &format!("  - {c}\n");
+            }
+        }
+        out
     }
 
     /// 重新枚举 HID 设备（插拔之后、手动刷新时）。
@@ -85,6 +161,14 @@ impl Hub {
             .map(|(_, (i, d))| (*i, DeviceInfo { online: false, ..d.clone() }))
             .collect();
         fresh.append(&mut kept);
+
+        // 记电量历史，给在线设备填上剩余时间估算
+        let online: Vec<DeviceInfo> = fresh.iter().filter(|(_, d)| d.online).map(|(_, d)| d.clone()).collect();
+        self.history.record(&online);
+        self.history.save();
+        for (_, d) in fresh.iter_mut() {
+            d.eta = if d.online { self.history.estimate(&d.key) } else { None };
+        }
 
         self.known = fresh.into_iter().map(|(i, d)| (d.key.clone(), (i, d))).collect();
         for k in self.known.keys() {

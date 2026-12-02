@@ -181,6 +181,7 @@ fn read_slot(slots: &mut HashMap<SlotId, Slot>, ep: &Endpoint, idx: u8, serial: 
         dpi,
         rate,
         zones: slot.zones.clone().unwrap_or_default(),
+        eta: None,
     };
     slot.last = Some(info.clone());
     Some(info)
