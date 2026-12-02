@@ -1,6 +1,6 @@
 # 主题接口 v1
 
-> 状态：已实现（2026-12-02）。内置主题「乐队」「素白」和示例主题 `examples/themes/night-show` 都按这份接口写。
+> 状态：已实现（2026-12-02）。内置主题「拼贴」「素白」和示例主题 `examples/themes/night-show` 都按这份接口写。
 
 ## 目标
 
@@ -10,7 +10,7 @@
 
 ## 外观 = 布局 × 主题
 
-- **布局**决定页面结构，由程序内置：`vn`（视觉小说）、`select`（角色选择）、`setlist`（演出歌单）。
+- **布局**决定页面结构，由程序内置：`vn`（消息框）、`select`（展台）、`setlist`（列表）。布局 id 是主题 CSS 依赖的接口，界面上的名称以后可能再改，id 不变。
 - **主题**决定配色和装饰，任何布局都能搭配任何主题。主题 CSS 可以用 `body[data-layout=…]` 针对某种布局单独设计。
 - 用户在右下角「🎨 外观」里分别选择，选择会被记住。
 
@@ -36,7 +36,7 @@ my-theme/
 {
   "apiVersion": 1,
   "id": "night-show",
-  "name": "夜场",
+  "name": "夜间",
   "author": "someone",
   "version": "1.0.0",
   "license": "CC-BY-4.0",
@@ -86,7 +86,7 @@ my-theme/
 | `--radius` | `tokens.radius` | 基础圆角（px） |
 | `--paper-2`、`--soft`、`--shadow` | 自动派生 | 稍深的底色、柔和底色、阴影 |
 | `--ok` / `--warn` / `--bad` | 自动派生 | 电量正常 / 偏低 / 很低的颜色（默认 ink / palette-2 / palette-4） |
-| `--device-color` | 程序设置 | 当前设备的代表色（演出歌单布局里） |
+| `--device-color` | 程序设置 | 当前设备的代表色（列表布局里） |
 | `--glow` | 程序设置 | 设备图上的灯光颜色（`[data-part=device-image]` 上） |
 
 ### 结构钩子
@@ -101,7 +101,7 @@ my-theme/
 
 **装饰件**：`chip`、`tag`、`stamp`、`ticket`
 
-**布局专属**：`vn-dialog`、`vn-name`、`choice`（视觉小说）；`select-stage`（角色选择）；`setlist-profile`（演出歌单）
+**布局专属**：`vn-dialog`、`vn-name`、`choice`（消息框）；`select-stage`（展台）；`setlist-profile`（列表）
 
 **状态**（`data-state` 可能有多个值，用 `~=` 匹配）：`selected`、`low-battery`、`critical`、`charging`、`lit`、`custom`；设备图上还有灯效名 `static` / `breathe` / `cycle` / `custom`；提示条出错时是 `error`。
 

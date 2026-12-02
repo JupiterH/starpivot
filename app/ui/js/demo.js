@@ -25,7 +25,7 @@ export function demoHistory(d) {
 export function demoDevices(host) {
   return [
     {
-      key: "demo:gpw", model: "logitech:pro-wireless", type: "mouse", brand: "Logitech", name: "PRO Wireless", nick: "小黑",
+      key: "demo:gpw", model: "logitech:pro-wireless", type: "mouse", brand: "Logitech", name: "PRO Wireless",
       conn: "LIGHTSPEED 接收器", host, battery: { pct: 53, charging: false, mv: 3827, approx: true }, eta: { minutes: 21 * 60, charging: false, current: true },
       dpi: { current: 1600, default: 800, min: 100, max: 25600, step: 50, list: null },
       rate: { current: 1000, choices: [125, 250, 500, 1000] },
@@ -33,30 +33,30 @@ export function demoDevices(host) {
       buttons: [...MOUSE_BUTTONS, "DPI 键"], demo: true,
     },
     {
-      key: "demo:m650", model: "logitech:m650", type: "mouse", brand: "Logitech", name: "M650 B", nick: "小灰",
+      key: "demo:m650", model: "logitech:m650", type: "mouse", brand: "Logitech", name: "M650 B",
       conn: "蓝牙", host, battery: { pct: 15, charging: false }, dpi: null, rate: null, lighting: null,
       buttons: [...MOUSE_BUTTONS, "滚轮左倾", "滚轮右倾"], demo: true,
     },
     {
-      key: "demo:gpx2", model: "logitech:pro-x-2-lightspeed", type: "headset", brand: "Logitech", name: "PRO X 2 LIGHTSPEED", nick: "小耳",
+      key: "demo:gpx2", model: "logitech:pro-x-2-lightspeed", type: "headset", brand: "Logitech", name: "PRO X 2 LIGHTSPEED",
       conn: "无线接收器", host, online: false, seenAt: Math.floor(Date.now() / 1000) - 47 * 60, source: "HID++（演示：耳机关机时显示上次的读数）",
       battery: { pct: 72, charging: false, mv: 3920 }, dpi: null, rate: null, lighting: null, buttons: [], demo: true,
     },
     {
-      key: "demo:xbox", model: "microsoft:xbox-wireless", type: "pad", brand: "Microsoft", name: "Xbox 无线控制器", nick: "雪球",
+      key: "demo:xbox", model: "microsoft:xbox-wireless", type: "pad", brand: "Microsoft", name: "Xbox 无线控制器",
       conn: "蓝牙", host, battery: { pct: 80, charging: false }, dpi: null, rate: null, lighting: null,
       rumble: { left: 60, right: 60, triggers: 40 }, sticks: { deadzone: 8 },
       buttons: ["A", "B", "X", "Y", "LB", "RB", "LT", "RT", "View", "Menu"], demo: true,
     },
     {
-      key: "demo:pro", model: "nintendo:switch-pro", type: "pad", brand: "Nintendo", name: "Pro 手柄", nick: "墨墨",
+      key: "demo:pro", model: "nintendo:switch-pro", type: "pad", brand: "Nintendo", name: "Pro 手柄",
       conn: "蓝牙", host, battery: { pct: null, level: 3, charging: true }, dpi: null, rate: null,
       lighting: { kind: "pad", players: [true, false, false, false], home: 60 },
       rumble: { left: 50, right: 50 }, sticks: { deadzone: 10 },
       buttons: ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "−", "+", "Home", "截图"], demo: true,
     },
     {
-      key: "demo:nj98", model: "keydous:nj98", type: "keyboard", brand: "Keydous", name: "NJ98", nick: "九八",
+      key: "demo:nj98", model: "keydous:nj98", type: "keyboard", brand: "Keydous", name: "NJ98",
       conn: "蓝牙", host, battery: { pct: 62, charging: false }, dpi: null, rate: null,
       note: "NJ98 的后端还没接入，现在的灯光设置只是演示",
       lighting: {
