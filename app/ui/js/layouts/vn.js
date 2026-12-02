@@ -58,7 +58,7 @@ export function render(root, ctx) {
       dialog("星枢", low.length ? mix(low.map((x) => x.label).join("、"), "电量低，建议尽快充电。选一台设备查看详情。") : `${ctx.devices.filter((x) => x.online !== false).length} 台在线设备电量都正常。选一台设备查看详情。`,
         ctx.devices.map((x) => choice(x.label === x.name ? x.label : `${x.label}（${x.name}）`, () => ctx.select(x)))));
   } else {
-    const img = deviceImage(d);
+    const img = deviceImage(d, { hero: true });
     const actor = h("div.vn-actor", {}, img);
     ctx.imageEl = () => actor;
     const open = ctx.section !== "overview";

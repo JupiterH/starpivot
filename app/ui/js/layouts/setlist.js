@@ -19,7 +19,7 @@ export function render(root, ctx) {
 
   if (!d) { root.append(h("div.set", { part: "app" }, h("div.set-deco", { part: "backdrop" }), head, emptyState(ctx))); return; }
 
-  const img = deviceImage(d);
+  const img = deviceImage(d, { hero: true });
   const photo = h("div.set-photo", {}, img);
   ctx.imageEl = () => photo;
   root.append(h("div.set", { part: "app" },

@@ -18,6 +18,9 @@ export const deviceImages = () => call("device_images").then((r) => r ?? {});
 /** 图片按原始字节发给后端，设备 key 放在请求头里（大图不用转成 JSON）。 */
 export const setDeviceImage = (key, bytes) => (inApp ? T.core.invoke("set_device_image", bytes, { headers: { "x-device-key": key } }) : Promise.resolve(null));
 export const clearDeviceImage = (key) => call("clear_device_image", { key });
+export const deviceModels = () => call("device_models").then((r) => r ?? {});
+export const setDeviceModel = (key, bytes) => (inApp ? T.core.invoke("set_device_model", bytes, { headers: { "x-device-key": key } }) : Promise.resolve(null));
+export const clearDeviceModel = (key) => call("clear_device_model", { key });
 export const getSettings = () => call("get_settings").then((r) => r ?? { low_battery_alert: 20, names: {} });
 /** 给设备改名；name 为 null 表示恢复设备自己的名字。 */
 export const setDeviceName = (key, name) => call("set_device_name", { key, name });
