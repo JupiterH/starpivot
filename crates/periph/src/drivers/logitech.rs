@@ -3,11 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hidpp::device::{Device, DeviceKind, Error as HidppError, LedZone, Presence, PING_TIMEOUT_ASLEEP, PING_TIMEOUT_FIRST};
-use hidpp::transport::{discover_in, Endpoint, EndpointKind, LOGITECH_VID};
+use hidpp::device::{Device, DeviceKind, Error as HidppError, LedZone, PING_TIMEOUT_ASLEEP, PING_TIMEOUT_FIRST, Presence};
+use hidpp::transport::{Endpoint, EndpointKind, LOGITECH_VID, discover_in};
 
 use super::{ApplyError, Ctx, Driver};
-use crate::model::{now, short_hash, DeviceInfo, Dpi, Kind, Rate, Setting};
+use crate::model::{DeviceInfo, Dpi, Kind, Rate, Setting, now, short_hash};
 
 /// (物理接口, 槽位)
 type SlotId = (String, u8);
@@ -32,7 +32,12 @@ pub struct Logitech {
     /// 上一轮返回的设备 key → 槽位，改设置时用。
     keys: HashMap<String, SlotId>,
     /// 读不出配对寄存器的接收器：以后直接逐个 ping，不再每轮白等寄存器超时。
+    /// 重新枚举（插拔、手动刷新、10 分钟到期）时清空，偶发失败不会被永久记住。
     no_pairing: HashSet<String>,
+    /// 这一轮遇到的读写错误（权限不足、句柄坏了等），给界面显示。每轮重新收集。
+    problems: Vec<String>,
+    /// 上一轮有接口读写出错：下一轮重新打开全部接口（最常见的原因是拔插过）。
+    stale: bool,
 }
 
 impl Driver for Logitech {
@@ -41,7 +46,11 @@ impl Driver for Logitech {
     }
 
     fn poll(&mut self, ctx: &Ctx) -> Vec<DeviceInfo> {
-        if ctx.rescanned || self.endpoints.is_empty() {
+        if ctx.rescanned {
+            self.no_pairing.clear();
+        }
+        if ctx.rescanned || self.stale || self.endpoints.is_empty() {
+            self.stale = false;
             match discover_in(ctx.api) {
                 Ok(eps) => self.endpoints = eps,
                 Err(e) => eprintln!("罗技：枚举失败：{e}"),
@@ -52,6 +61,7 @@ impl Driver for Logitech {
             self.no_pairing.retain(|inst| alive.contains(&inst));
         }
         self.keys.clear();
+        self.problems.clear();
         let mut out = Vec::new();
         for ep in &self.endpoints {
             // 接收器优先读配对寄存器，只问真正配对了的槽位
@@ -64,7 +74,7 @@ impl Driver for Logitech {
                 None => ep.candidate_slots().into_iter().map(|i| (i, None)).collect(),
             };
             for (idx, serial) in slots {
-                if let Some(info) = read_slot(&mut self.slots, ep, idx, serial) {
+                if let Some(info) = read_slot(&mut self.slots, ep, idx, serial, &mut self.problems, &mut self.stale) {
                     self.keys.insert(info.key.clone(), (ep.instance.clone(), idx));
                     out.push(info);
                 }
@@ -99,10 +109,22 @@ impl Driver for Logitech {
             other => ApplyError::Failed(other.to_string()),
         })
     }
+
+    fn problems(&self) -> Vec<String> {
+        self.problems.clone()
+    }
 }
 
 /// 读一个槽位。没有设备时返回 None；设备在睡觉时返回上一次的读数（标成离线）。
-fn read_slot(slots: &mut HashMap<SlotId, Slot>, ep: &Endpoint, idx: u8, serial: Option<u32>) -> Option<DeviceInfo> {
+/// 读写出错（不是超时）时记进 `problems`、标记下一轮重开接口，同样先显示上次的读数。
+fn read_slot(
+    slots: &mut HashMap<SlotId, Slot>,
+    ep: &Endpoint,
+    idx: u8,
+    serial: Option<u32>,
+    problems: &mut Vec<String>,
+    stale: &mut bool,
+) -> Option<DeviceInfo> {
     let id: SlotId = (ep.instance.clone(), idx);
     let slot = slots.entry(id.clone()).or_default();
     let timeout = if slot.asleep { PING_TIMEOUT_ASLEEP } else { PING_TIMEOUT_FIRST };
@@ -113,7 +135,13 @@ fn read_slot(slots: &mut HashMap<SlotId, Slot>, ep: &Endpoint, idx: u8, serial: 
             slots.remove(&id);
             return None;
         }
-        // 睡着、关机、老协议、读写出错：保留上一次的读数，显示成离线
+        // 读写出错（权限不足、句柄坏了）：和睡眠分开，让界面能看到原因
+        Err(HidppError::Io(m)) => {
+            problems.push(format!("罗技 {}（槽位 {idx}）：读写出错，{m}。下一轮会重新连接", ep.transport.product));
+            *stale = true;
+            return slot.last.as_ref().map(|l| DeviceInfo { online: false, ..l.clone() });
+        }
+        // 没回应、关机、老协议、其他错误码、超时：按睡眠处理，保留上一次的读数，显示成离线
         _ => {
             slot.asleep = true;
             return slot.last.as_ref().map(|l| DeviceInfo { online: false, ..l.clone() });

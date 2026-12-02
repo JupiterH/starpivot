@@ -53,22 +53,12 @@ pub fn decode_unified(p: &[u8]) -> Battery {
         x if x & 0x01 != 0 => Some(Level::Critical),
         _ => None,
     };
-    Battery {
-        percent: (p[0] != 0).then_some(p[0]),
-        level,
-        state: status_byte(p[2]),
-        millivolts: None,
-    }
+    Battery { percent: (p[0] != 0).then_some(p[0]), level, state: status_byte(p[2]), millivolts: None }
 }
 
 /// 0x1000 Battery Status，函数 0 的回包。
 pub fn decode_status(p: &[u8]) -> Battery {
-    Battery {
-        percent: (p[0] != 0).then_some(p[0]),
-        level: None,
-        state: status_byte(p[2]),
-        millivolts: None,
-    }
+    Battery { percent: (p[0] != 0).then_some(p[0]), level: None, state: status_byte(p[2]), millivolts: None }
 }
 
 /// 0x1001 Battery Voltage，函数 0 的回包：电压（mV，大端）+ 标志位。

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use hidpp::battery::{Battery, ChargeState};
 
 use super::{Ctx, Driver};
-use crate::model::{short_hash, DeviceInfo, Kind};
+use crate::model::{DeviceInfo, Kind, short_hash};
 
 const SONY_VID: u16 = 0x054C;
 const DUALSENSE: [u16; 2] = [0x0CE6, 0x0DF2];
@@ -57,7 +57,14 @@ impl Driver for PlayStation {
             let mut d = DeviceInfo::basic("playstation", format!("sony:{id}"), name.into(), Kind::Gamepad);
             d.model = model.into();
             d.brand = "Sony".into();
-            d.conn = if bluetooth { "蓝牙" } else if pid == 0x0BA0 { "无线适配器" } else { "USB" }.into();
+            d.conn = if bluetooth {
+                "蓝牙"
+            } else if pid == 0x0BA0 {
+                "无线适配器"
+            } else {
+                "USB"
+            }
+            .into();
             d.source = "手柄输入报告".into();
             d.vid = Some(SONY_VID);
             d.pid = Some(pid);

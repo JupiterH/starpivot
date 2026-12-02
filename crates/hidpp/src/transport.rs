@@ -267,10 +267,13 @@ pub fn discover() -> Result<Vec<Endpoint>> {
     discover_in(&api)
 }
 
+/// 同一物理接口的一组集合：(产品 ID, 物理接口) → 它的各个集合。
+type Group<'a> = ((u16, String), Vec<(&'a DeviceInfo, Coll)>);
+
 /// 在已经枚举好的设备列表里找罗技 HID++ 接口。
 pub fn discover_in(api: &HidApi) -> Result<Vec<Endpoint>> {
     // 按 (产品 ID, 物理接口) 把同一接口的多个集合归到一组
-    let mut groups: Vec<((u16, String), Vec<(&DeviceInfo, Coll)>)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     for info in api.device_list() {
         if info.vendor_id() != LOGITECH_VID {
             continue;

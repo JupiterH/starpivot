@@ -5,7 +5,7 @@
 //!   画图和估算都不会把中间没测量的时间连起来。
 //! * 剩余时间：当前这段放电里至少降了 5% 且跨度超过 1 小时，就按这段的速度算；
 //!   否则用过去 7 天所有满足条件的放电段的平均速度；数据不够就不估算。
-//!   充电时同理估算充满还要多久（门槛低一些：升 3%、跨度 10 分钟）。
+//!   充电时同理估算充满还要多久（门槛低一些：升 3%、跨度 10 分钟），当前这段不够时同样用过去的平均速度。
 //! * 存成 JSON，先写临时文件再改名，崩溃不会留下半个文件。
 
 use std::collections::HashMap;
@@ -66,11 +66,8 @@ impl History {
 
     /// 从文件加载；文件不存在或坏了就从空的开始。
     pub fn load(path: &Path) -> Self {
-        let series = std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<File>(&b).ok())
-            .map(|f| f.series)
-            .unwrap_or_default();
+        let series =
+            std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<File>(&b).ok()).map(|f| f.series).unwrap_or_default();
         Self { series, path: Some(path.to_path_buf()), dirty: false }
     }
 
@@ -179,12 +176,28 @@ pub fn estimate(points: &[Point]) -> Option<Estimate> {
         if now.pct >= 100 {
             return None;
         }
-        let (rise, hours) = change(last_run);
-        if rise < 3.0 || hours < 1.0 / 6.0 {
+        // 和放电一样：当前这段够长就按它的速度，否则用过去够长的充电段的平均速度
+        let long_enough = |(rise, hours): &(f64, f64)| *rise >= 3.0 && *hours >= 1.0 / 6.0;
+        let (rate, current) = match change(last_run) {
+            c if long_enough(&c) => (c.0 / c.1, true),
+            _ => {
+                let (r, h) = all
+                    .iter()
+                    .filter(|r| r[0].chg)
+                    .map(|r| change(r))
+                    .filter(long_enough)
+                    .fold((0.0, 0.0), |(sr, sh), (r, h)| (sr + r, sh + h));
+                if h == 0.0 {
+                    return None;
+                }
+                (r / h, false)
+            }
+        };
+        if rate <= 0.0 {
             return None;
         }
-        let minutes = (f64::from(100 - now.pct) / (rise / hours) * 60.0).round() as u32;
-        return Some(Estimate { minutes, charging: true, current: true });
+        let minutes = (f64::from(100 - now.pct) / rate * 60.0).round() as u32;
+        return Some(Estimate { minutes, charging: true, current });
     }
     // 当前这段放电够长：按它的速度算
     let (drop, hours) = change(last_run);
@@ -273,6 +286,17 @@ mod tests {
         // 30 分钟升了 20%：每小时 40%，从 60% 到 100% 要 60 分钟
         let pts = [p(0, 40, true), p(H / 2, 60, true)];
         assert_eq!(estimate(&pts), Some(Estimate { minutes: 60, charging: true, current: true }));
+    }
+
+    #[test]
+    fn time_to_full_falls_back_to_past_charges() {
+        // 过去一次：30 分钟从 40% 充到 60%（每小时 40%）；现在刚插上电，只有一个点
+        let mut now = p(3 * H, 50, true);
+        now.start = true;
+        let pts = [p(0, 40, true), p(H / 2, 60, true), p(H, 59, false), now];
+        let e = estimate(&pts).unwrap();
+        assert!(e.charging && !e.current);
+        assert_eq!(e.minutes, 75); // 还差 50%，每小时 40% → 75 分钟
     }
 
     #[test]
