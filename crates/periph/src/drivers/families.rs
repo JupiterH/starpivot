@@ -105,6 +105,10 @@ struct FamilyFile {
     collections: Vec<Collection>,
     reports: Reports,
     reads: Vec<Read>,
+    /// 这一族的 VID/PID 被多个品牌共用（同一家方案商的接收器），`devices` 里的 `name`
+    /// 只是上游实测过的某一款，不能当成眼前这台设备的型号。兼容 myfinder 的 `preferProductName`。
+    #[serde(default, alias = "preferProductName")]
+    shared_ids: bool,
     // 其余字段（source、standAsideFor 等）只是说明，不影响读取
 }
 
@@ -300,6 +304,29 @@ impl Family {
                 && d.product_string.as_deref().is_none_or(|p| info.product_string() == Some(p))
         })
     }
+}
+
+/// 设备的显示名、品牌，以及要补进来源说明的一句话。
+///
+/// ID 多家共用时不猜型号和品牌：名字只写连接方式和类型（「2.4G 键盘」「蓝牙鼠标」
+/// 「有线鼠标」），品牌留空，数据里登记的型号名放进来源说明供参考。
+/// 例如 3151:4011 既是 AJAZZ AK870 也是 Keydous NJ98 的接收器，接收器报的产品名也只是
+/// 通用的「2.4G Wireless Keyboard」。用户可以在界面里给设备改名。
+fn naming(file: &FamilyFile, entry: &DeviceEntry, bluetooth: bool) -> (String, String, Option<String>) {
+    if !file.shared_ids {
+        let brand = entry.name.split_whitespace().next().unwrap_or("").to_string();
+        return (entry.name.clone(), brand, None);
+    }
+    let kind = Kind::parse(&file.kind).label();
+    let name = if bluetooth {
+        format!("蓝牙{kind}")
+    } else if file.name.contains("有线") || entry.name.contains("有线") {
+        format!("有线{kind}")
+    } else {
+        format!("2.4G {kind}")
+    };
+    let note = format!("这个 ID 多家共用，数据里登记为「{}」", entry.name);
+    (name, String::new(), Some(note))
 }
 
 fn check(ok: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -725,16 +752,21 @@ impl Driver for Families {
                             Some(false) => ChargeState::Discharging,
                             None => ChargeState::Unknown,
                         };
-                        let mut d = DeviceInfo::basic("families", key.clone(), entry.name.clone(), Kind::parse(&fam.file.kind));
+                        let bluetooth = matches!(info.bus_type(), BusType::Bluetooth);
+                        let (name, brand, shared_note) = naming(&fam.file, entry, bluetooth);
+                        let mut d = DeviceInfo::basic("families", key.clone(), name, Kind::parse(&fam.file.kind));
                         d.model = format!("{}:{:04x}{:04x}", fam.file.id, entry.vendor_id, entry.product_id);
-                        d.brand = entry.name.split_whitespace().next().unwrap_or("").to_string();
-                        d.conn = if matches!(info.bus_type(), BusType::Bluetooth) { "蓝牙" } else { "USB / 2.4G 接收器" }.into();
+                        d.brand = brand;
+                        d.conn = if bluetooth { "蓝牙" } else { "USB / 2.4G 接收器" }.into();
                         let level_note = match fam.file.verification_level.as_deref() {
                             Some("A") => "已实机验证",
                             Some("B") => "部分验证",
                             _ => "未实机验证",
                         };
                         d.source = format!("设备数据 {}（{level_note}，{}）", fam.file.id, fam.origin);
+                        if let Some(n) = shared_note {
+                            d.source = format!("{}；{n}", d.source);
+                        }
                         d.vid = Some(entry.vendor_id);
                         d.pid = Some(entry.product_id);
                         d.battery = Some(Battery { percent: Some(level.min(100)), level: None, state, millivolts: None });
@@ -769,6 +801,50 @@ mod tests {
 
     fn family(text: &str) -> FamilyFile {
         Family::parse(text, "test").unwrap().file
+    }
+
+    fn builtin(name: &str) -> FamilyFile {
+        family(BUILTIN.iter().find(|(n, _)| *n == name).unwrap().1)
+    }
+
+    fn entry(f: &FamilyFile, vid: u16, pid: u16) -> &DeviceEntry {
+        f.devices.iter().find(|d| d.vendor_id == vid && d.product_id == pid).unwrap()
+    }
+
+    #[test]
+    fn shared_ids_get_generic_names() {
+        // 3151:4011 是 AK870 和 NJ98 共用的容源接收器：不能显示成 AJAZZ AK870
+        let f = builtin("rongyuan_checksum.json");
+        let (name, brand, note) = naming(&f, entry(&f, 0x3151, 0x4011), false);
+        assert_eq!((name.as_str(), brand.as_str()), ("2.4G 键盘", ""));
+        assert!(note.unwrap().contains("AJAZZ AK870"));
+        assert_eq!(naming(&f, entry(&f, 0x3151, 0x4011), true).0, "蓝牙键盘");
+
+        let f = builtin("rongyuan_mouse.json");
+        assert_eq!(naming(&f, entry(&f, 0x3151, 0x5020), false).0, "2.4G 鼠标");
+        let f = builtin("eweadn_wired_identify.json");
+        assert_eq!(naming(&f, entry(&f, 0x088D, 0x062E), false).0, "有线鼠标");
+
+        // 不共用 ID 的照旧用数据里的型号名，品牌取第一个词
+        let f = builtin("lofree_flow.json");
+        let (name, brand, note) = naming(&f, entry(&f, 0x05AC, 0x024F), false);
+        assert_eq!((name.as_str(), brand.as_str(), note), ("Lofree Flow Lite84", "Lofree", None));
+    }
+
+    #[test]
+    fn shared_ids_field_and_myfinder_alias() {
+        let base = |extra: &str| {
+            format!(
+                r#"{{"schema":1,"id":"t","name":"t","kind":"mouse",{extra}
+                "devices":[{{"vendorId":"1234","productId":"5678","name":"X"}}],
+                "collections":[{{"usagePage":"FF00","usage":"0001"}}],
+                "reports":{{"input":{{"id":"09","length":8}}}},
+                "reads":[{{"name":"r","transport":"listen","reply":{{"length":8,"match":{{"at":0,"eq":"09"}},"percent":{{"at":1,"min":1,"max":100}}}}}}]}}"#
+            )
+        };
+        assert!(!family(&base("")).shared_ids);
+        assert!(family(&base(r#""sharedIds":true,"#)).shared_ids);
+        assert!(family(&base(r#""preferProductName":true,"#)).shared_ids);
     }
 
     #[test]

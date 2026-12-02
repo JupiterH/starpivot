@@ -26,6 +26,17 @@ impl Kind {
             _ => Kind::Other,
         }
     }
+
+    /// 中文类型名，用来拼「2.4G 键盘」这类不含品牌的名字。
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Mouse => "鼠标",
+            Kind::Keyboard => "键盘",
+            Kind::Headset => "耳机",
+            Kind::Gamepad => "手柄",
+            Kind::Other => "设备",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

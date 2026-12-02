@@ -19,8 +19,10 @@
 
 1. **logitech**：罗技 HID++。接收器先读配对寄存器（0xB5），只 ping 真正配对过的槽位；设备的 key 用 unit id（0x0003），换接收器、换线连都不变；设备睡着时保留上一次的读数，显示为灰色。
 2. **playstation**：索尼 DualSense / DUALSHOCK 4。只听手柄自己发来的输入报告，不向手柄发任何东西。
-3. **families**：JSON 数据描述的设备（见下文）。
-4. **system**：系统自己知道的电量（目前只有 macOS，读 `ioreg` 的 `BatteryPercent`）。只用来补漏：前面的驱动已经读到的同一设备（VID/PID 相同）不会重复显示。
+3. **rongyuan**：容源方案键盘的有线连接（目前是 Keydous NJ98，3151:4015）。只向列出的有线 VID/PID 的厂商集合发读命令，先读设备 ID（0x8F）认型号，认得才继续读电量（0x83）和回报率（0x84）。能改回报率（0x04）和整体灯效（0x07：关、常亮、呼吸、霓虹循环），写完读回核对；**这两项会存进键盘**，和罗技只写临时值不同。不动单键颜色、键位和宏。2.4G 接收器转发命令的方式不同，还没接入。
+4. **families**：JSON 数据描述的设备（见下文）。
+5. **system**：系统自己知道的电量。macOS 读 `ioreg` 的 `BatteryPercent`；Windows 读已配对、已连接的蓝牙 LE 设备的标准电池服务（GATT 0x180F），VID/PID 取自设备信息服务的 PnP ID。只用来补漏：前面的驱动已经读到的同一设备（VID/PID 相同）不会重复显示。
+6. **usb**：没有电池、也没有专用驱动的 USB 有线外设（鼠标、键盘、耳机、手柄），让设备列表完整。只看系统枚举出来的 HID 信息，不打开设备、不发命令；按标准用途（鼠标、键盘、手柄）判断类型，只有媒体键的设备名字像耳机就当耳机；跳过无线接收器、只有厂商自定义用途的设备（灯光控制器等）和非 USB 设备。和 system 一样只补漏。
 
 `Hub` 还负责：
 
@@ -95,6 +97,7 @@
 | `kind` | `mouse` / `keyboard` / `headset` / `gamepad` / `other` |
 | `verificationLevel` | `A` 已实机验证、`B` 部分验证、`C` 未验证；界面上会显示 |
 | `devices` | 型号列表：`vendorId`、`productId`（四位十六进制）、显示名 `name`，可选 `productString`（产品名必须完全一致） |
+| `sharedIds` | 可选，`true` 表示这些 ID 被多个品牌共用（同一家方案商的接收器，例如容源 3151:4011 既是 AJAZZ AK870 也是 Keydous NJ98）。这时界面不显示 `name` 里的型号和品牌，只显示「2.4G 键盘」「蓝牙鼠标」「有线鼠标」这类名字，`name` 写进来源说明供参考；用户可以自己改名。myfinder 数据里的 `preferProductName` 视同这个字段 |
 | `interface` | 可选，USB 接口号 |
 | `collections` | HID 集合（用途页、用途），**只能是厂商自定义用途页 FF00 以上** |
 | `reports` | 用到的报告：`input`、`output`、`feature`，各有 `id`（报告 ID）和 `length`（含 ID 字节） |
