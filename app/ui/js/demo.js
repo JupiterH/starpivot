@@ -28,7 +28,7 @@ export function demoDevices(host) {
       key: "demo:gpw", model: "logitech:pro-wireless", type: "mouse", brand: "Logitech", name: "PRO Wireless",
       conn: "LIGHTSPEED 接收器", host, battery: { pct: 53, charging: false, mv: 3827, approx: true }, eta: { minutes: 21 * 60, charging: false, current: true },
       dpi: { current: 1600, default: 800, min: 100, max: 25600, step: 50, list: null },
-      rate: { current: 1000, choices: [125, 250, 500, 1000] },
+      rate: { current: 1000, choices: [125, 250, 500, 1000], writable: true },
       lighting: { effects: ["off", "static", "breathe", "cycle"], effect: "static", color: "#ec9bbd", period: 4000, bright: 100 },
       buttons: [...MOUSE_BUTTONS, "DPI 键"], demo: true,
     },

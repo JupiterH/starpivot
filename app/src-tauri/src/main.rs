@@ -103,9 +103,8 @@ fn tray_text(devs: &[DeviceInfo], name: impl Fn(&DeviceInfo) -> String) -> Strin
         .filter_map(|d| {
             let b = d.battery.as_ref()?;
             let charging = matches!(b.state, ChargeState::Charging);
-            // 由电压估算的电量前面加 ~，不假装精确到 1%
-            let approx = if b.millivolts.is_some() { "~" } else { "" };
-            let pct = b.percent.map(|p| format!("{approx}{p}%")).unwrap_or_else(|| "?".into());
+            // 由电压估算的电量也直接写数值（「按电压估算」只在详情里注明）
+            let pct = b.percent.map(|p| format!("{p}%")).unwrap_or_else(|| "?".into());
             Some(format!("{} {pct}{}", name(d), if charging { "⚡" } else { "" }))
         })
         .collect::<Vec<_>>()
