@@ -6,7 +6,7 @@ import * as W from "./widgets.js";
 import { fromBackend, effectOf } from "./model.js";
 import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
-import { setCustomImages } from "./images.js";
+import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
 import { drawPicker } from "./picker.js";
 import * as vn from "./layouts/vn.js";
 import * as select from "./layouts/select.js";
@@ -20,7 +20,7 @@ const LAYOUTS = {
 };
 
 const S = { devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
-  settings: { low_battery_alert: 20, names: {} }, images: {} };
+  settings: { low_battery_alert: 20, names: {} }, images: {}, models: {} };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
 
@@ -75,6 +75,7 @@ function updateImages(d) {
     el.style.setProperty("--glow-period", (L.period ?? 4000) + "ms");
     el.dataset.state = [lit && "lit", lit && L.effect, d.online === false && "offline"].filter(Boolean).join(" ");
   });
+  refresh3d();
 }
 
 const actions = {
@@ -117,13 +118,48 @@ async function copyUnrecognized() {
   } catch (e) { toast(`复制失败：${e}`, true); }
 }
 
-// ---------- 设备图片 ----------
+// ---------- 设备图片和 3D 模型 ----------
+const applyDisplay = () => setDisplay(store.get("display") ?? "3d", store.get("autoRotate") ?? true);
+applyDisplay();
 const MAX_IMAGE = 8 * 1024 * 1024;
 
 async function loadImages() {
   const paths = await api.deviceImages().catch(() => ({}));
   S.images = Object.fromEntries(Object.entries(paths).map(([k, p]) => [k, api.fileUrl(p)]));
   setCustomImages(S.images);
+  const models = await api.deviceModels().catch(() => ({}));
+  S.models = Object.fromEntries(Object.entries(models).map(([k, p]) => [k, api.fileUrl(p)]));
+  setCustomModels(S.models);
+}
+
+const MAX_MODEL = 50 * 1024 * 1024;
+
+/** 用户给设备选了一个 .glb 3D 模型。 */
+async function pickModel(d, file) {
+  if (file.size > MAX_MODEL) return toast("模型太大了（最多 50 MB）", true);
+  if (!/\.glb$/i.test(file.name)) return toast("只支持 .glb 格式的 3D 模型", true);
+  try {
+    if (api.inApp) {
+      const path = await api.setDeviceModel(d.key, new Uint8Array(await file.arrayBuffer()));
+      S.models[d.key] = api.fileUrl(path);
+    } else {
+      S.models[d.key] = URL.createObjectURL(file);
+    }
+    setCustomModels(S.models);
+    if (store.get("display") !== "3d") { store.set("display", "3d"); applyDisplay(); }
+    toast(`已给「${d.label}」换上 3D 模型`);
+    render();
+  } catch (e) { toast(`换模型失败：${e}`, true); }
+}
+
+async function clearModel(d) {
+  try {
+    if (api.inApp) await api.clearDeviceModel(d.key);
+    delete S.models[d.key];
+    setCustomModels(S.models);
+    toast(`「${d.label}」恢复内置 3D 模型`);
+    render();
+  } catch (e) { toast(`恢复失败：${e}`, true); }
 }
 
 /** 用户给设备选了一张图片：存到数据目录（浏览器预览时只放在内存里）。 */
@@ -194,7 +230,7 @@ function render() {
   const ctx = {
     devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
-    go, refresh, imageEl: null, loadHistory, pickImage, clearImage, renameDevice, copyUnrecognized: api.inApp ? copyUnrecognized : null,
+    go, refresh, imageEl: null, loadHistory, pickImage, clearImage, pickModel, clearModel, renameDevice, copyUnrecognized: api.inApp ? copyUnrecognized : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
@@ -210,6 +246,9 @@ function render() {
     onLayout: (id) => { store.set("layout", id); render(); },
     onTheme: (id) => { store.set("theme", id); applyTheme(currentTheme()); render(); },
     onDemo: (on) => { store.set("demo", on); refresh(); },
+    display: store.get("display"), autoRotate: store.get("autoRotate"),
+    onDisplay: (mode) => { store.set("display", mode); applyDisplay(); render(); },
+    onAutoRotate: (on) => { store.set("autoRotate", on); applyDisplay(); render(); },
     onOpenDir: () => api.openThemesDir().catch((e) => toast(`打不开主题文件夹：${e}`, true)),
     alert: S.settings.low_battery_alert, onAlert: setAlert, onCopyUnrecognized: copyUnrecognized,
     onOpenDevicesDir: () => api.openDevicesDir().catch((e) => toast(`打不开设备数据文件夹：${e}`, true)),

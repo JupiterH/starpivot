@@ -16,6 +16,23 @@ const LOCAL = {
 let themeImages = {};
 export function setThemeImages(map) { themeImages = map ?? {}; }
 
+// ---------- 3D ----------
+let display = "3d";        // 主设备的展示方式："3d" 或 "image"
+let autoRotate = true;
+let customModels = {};     // 用户自选的 .glb：设备 key → 可加载的地址
+let mod3d = null;          // device3d.js 模块（第一次用到时才加载）
+let webgl = null;
+
+export function setDisplay(mode, rotate) { display = mode; autoRotate = rotate; mod3d?.setAutoRotate(rotate); }
+export function setCustomModels(map) { customModels = map ?? {}; }
+export const hasCustomModel = (d) => !!customModels[d.key];
+/** 灯光设置变了，让 3D 画面马上更新。 */
+export function refresh3d() { mod3d?.invalidate(); }
+
+function load3d() {
+  return (mod3d ? Promise.resolve(mod3d) : import("./device3d.js").then((m) => (mod3d = m)));
+}
+
 let customImages = {};
 /** 用户自选的设备图：设备 key → 可加载的地址。 */
 export function setCustomImages(map) { customImages = map ?? {}; }
@@ -28,8 +45,29 @@ const FALLBACK = {
   pad: `<svg viewBox="0 0 200 130"><path d="M50 18h100c22 0 33 17 39 47 6 32 2 55-13 57-13 2-23-19-32-28H56c-9 9-19 30-32 28C9 120 5 97 11 65c6-30 17-47 39-47z"/><circle cx="62" cy="54" r="12"/><circle cx="124" cy="84" r="12"/><circle cx="150" cy="46" r="5"/><circle cx="162" cy="58" r="5"/><circle cx="138" cy="58" r="5"/><circle cx="150" cy="70" r="5"/></svg>`,
 };
 
-/** 设备图元素。glow 是灯光颜色（没有灯或关灯时为空）。 */
-export function deviceImage(d) {
+/**
+ * 设备图元素。glow 是灯光颜色（没有灯或关灯时为空）。
+ * hero 为 true 表示这是页面上的主设备图：展示方式为 3D 时，先显示 2D 图，3D 准备好后盖上去；
+ * 3D 出错（没有 WebGL、模型文件坏了）就一直保留 2D。缩略图永远是 2D。
+ */
+export function deviceImage(d, { hero = false } = {}) {
+  const wrap = image2d(d);
+  if (!hero || display !== "3d") return wrap;
+  webgl ??= (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; } })();
+  if (!webgl) return wrap;
+  wrap.classList.add("dev-3d");
+  load3d()
+    .then((m) => m.mount(wrap, d, customModels[d.key], { autoRotate }))
+    .then(() => wrap.classList.add("ready"))
+    .catch((e) => {
+      wrap.classList.remove("dev-3d");
+      console.warn("3D 显示失败，改用图片：", e);
+      if (customModels[d.key]) import("./dom.js").then(({ toast }) => toast("这个 3D 模型读不了，先显示图片", true));
+    });
+  return wrap;
+}
+
+function image2d(d) {
   const L = d.lighting;
   const lit = L?.effects && L.effect !== "off";
   const glow = lit ? (L.effect === "custom" ? "var(--accent)" : L.color) : null;

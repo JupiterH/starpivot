@@ -6,6 +6,8 @@ const defaults = {
   layout: "setlist",
   theme: "band",
   demo: false,
+  display: "3d",      // 主设备图："3d" 或 "image"
+  autoRotate: true,   // 3D 时自动慢慢旋转
   names: {},   // 浏览器预览时的设备改名：设备 key -> 名字
   lights: {},  // 设备 key -> 上次的灯光设置（设备读不回当前灯效，所以由程序记住）
 };

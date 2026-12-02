@@ -232,6 +232,30 @@ fn set_device_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<
     image_store(&app)?.set(key, bytes)
 }
 
+fn model_store(app: &AppHandle) -> Result<images::Store, String> {
+    Ok(images::Store::of(data_dir(app, "device-models")?, images::Kind::Model))
+}
+
+/// 全部自选的 3D 模型：设备 key → .glb 文件的绝对路径。
+#[tauri::command]
+fn device_models(app: AppHandle) -> Result<std::collections::BTreeMap<String, String>, String> {
+    Ok(model_store(&app)?.all())
+}
+
+/// 保存一台设备的 .glb 模型（和图片一样：请求体是原始字节，设备 key 在请求头里）。
+#[tauri::command]
+fn set_device_model(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("没有收到模型数据".into()) };
+    let key = request.headers().get("x-device-key").and_then(|v| v.to_str().ok()).ok_or("缺少设备标识")?;
+    model_store(&app)?.set(key, bytes)
+}
+
+/// 删掉一台设备的自选模型，回到内置模型。
+#[tauri::command]
+fn clear_device_model(app: AppHandle, key: String) -> Result<(), String> {
+    model_store(&app)?.clear(&key)
+}
+
 /// 删掉一台设备的自选图片，回到默认图。
 #[tauri::command]
 fn clear_device_image(app: AppHandle, key: String) -> Result<(), String> {
@@ -343,6 +367,9 @@ fn main() {
             device_images,
             set_device_image,
             clear_device_image,
+            device_models,
+            set_device_model,
+            clear_device_model,
             list_user_themes,
             open_themes_dir,
             open_devices_dir,
