@@ -8,15 +8,18 @@ import { emptyState, tabs } from "./common.js";
 
 /** 设备展示区：名字、设备图、底座和电量卡。onOpen 有值时点设备图进入详情页。 */
 function hero(d, ctx, onOpen) {
-  const figure = h("div.sel-figure", onOpen ? { role: "button", tabindex: "0", title: `查看「${d.label}」的详情`, onclick: onOpen,
+  // 3D 图可以拖动旋转，拖完松手浏览器也会算一次点击：移动超过几像素就当成拖动，不进详情页
+  let down = null;
+  const figure = h("div.sel-figure", onOpen ? { role: "button", tabindex: "0", title: `查看「${d.label}」的详情`,
+    onpointerdown: (e) => { down = [e.clientX, e.clientY]; },
+    onclick: (e) => { if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) onOpen(); down = null; },
     onkeydown: (e) => { if (e.key === "Enter") onOpen(); } } : {}, deviceImage(d, { hero: true }));
   ctx.imageEl = () => figure;
   return h("div.sel-hero", {},
     h("div.sel-name", {}, h("span.tag", { part: "tag" }, typeText[d.type]), ctx.widgets.nameTitle(d, ctx, "h1"), h("p", {}, subtitle(d))),
     figure,
     h("div.sel-pedestal", { "aria-hidden": "true" }, h("i"), h("i"), h("i")),
-    h("div.sel-hp", { part: "card" }, h("span", {}, "BATTERY"), ctx.widgets.battery(d),
-      onOpen ? h("button.btn.small.primary.sel-open", { part: "button", onclick: onOpen }, "查看详情 ›") : null));
+    h("div.sel-hp", { part: "card" }, h("span", {}, "BATTERY"), ctx.widgets.battery(d)));
 }
 
 /** 左右箭头：在设备之间切换（主界面切换展示的设备，详情页切换到另一台的详情）。 */

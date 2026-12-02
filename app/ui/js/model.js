@@ -7,7 +7,7 @@
 //   eta: { minutes, charging, current } | null（剩余时间 / 充满时间估算）,
 //   battery: { pct, level(0~4，只给档位的设备), charging, mv },
 //   dpi: { current, min, max, step, list } | null,
-//   rate: { current, choices } | null,
+//   rate: { current, choices, writable（能不能从这里改） } | null,
 //   lighting: { effects, effect, color, period, bright, ... } | null,
 //   buttons: [按键名], rumble, sticks, demo }
 import * as store from "./store.js";
@@ -53,7 +53,8 @@ export function fromBackend(r, host) {
       step: choices.Range?.step ?? null,
       list: choices.List ?? null,
     } : null,
-    rate: r.rate && r.rate.choices.length > 1 ? { current: r.rate.current, choices: r.rate.choices } : null,
+    // writable 为 false（罗技鼠标在板载配置模式）时只显示当前值，不给选项
+    rate: r.rate ? { current: r.rate.current, choices: r.rate.choices, writable: r.rate.writable !== false && r.rate.choices.length > 1 } : null,
     lighting: effects.length ? { effects, effect: "static", color: "#ec9bbd", period: 4000, bright: 100, ...saved } : null,
     buttons: [], // 改键还没实现
     demo: false,
@@ -91,6 +92,13 @@ export function etaText(d) {
   const span = m < 90 ? `${m} 分钟` : m < 48 * 60 ? `${Math.round(m / 60)} 小时` : `${Math.round(m / 1440)} 天`;
   if (e.charging) return `约 ${span}充满`;
   return `预计还能用约 ${span}${e.current ? "" : "（按过去几天的平均速度）"}`;
+}
+
+/** 还没有估算时的说明（数据不够、不硬猜）：[短句, 补充说明]；不需要说明时（充满、离线、没有电量）返回 null。 */
+export function etaPendingText(d) {
+  const b = d.battery;
+  if (d.eta || !b || b.full || d.online === false || b.pct == null) return null;
+  return b.charging ? ["充满时间：收集数据中", "，充一会儿后显示"] : ["预计使用时长：收集数据中", "，连续用满 1 小时、电量降 5% 后显示"];
 }
 
 /** 名字下面的小字：改过名时显示原来的设备名，否则显示品牌和类型。 */

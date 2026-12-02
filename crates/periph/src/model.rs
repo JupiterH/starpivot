@@ -39,6 +39,8 @@ pub struct Dpi {
 pub struct Rate {
     pub current: u16,
     pub choices: Vec<u16>,
+    /// 能不能从主机改。罗技鼠标处在板载配置模式时为 false：只显示当前值，不给选项。
+    pub writable: bool,
 }
 
 /// 一台设备的一次读数。

@@ -190,6 +190,7 @@ input, select { font: inherit; color: inherit; }
 
 /* 剩余时间 */
 .battery-eta { margin-top: 4px; font-size: 13px; color: var(--ink); }
+.battery-eta[data-state~=pending] { color: var(--muted); }
 
 /* 电量曲线：线条颜色跟随主题（--ink 放电、--accent 充电），预测用虚线 */
 .history { display: grid; gap: 4px; }
