@@ -31,10 +31,12 @@ async function refresh() {
   render();
 }
 
-/** 用户正在操作：按着鼠标（拖滑块、涂键盘）、焦点在输入框里，或正在编辑按键。 */
+/** 用户正在操作：按着鼠标（拖滑块、涂键盘）、焦点在文字输入框里，或正在编辑按键。
+ *  滑块、复选框、取色器松手后焦点会留在上面，不能算「正在操作」，否则后台数据永远进不来。 */
 let pointerDown = false;
 window.addEventListener("pointerdown", () => (pointerDown = true), true);
-const busy = () => pointerDown || S.editing || !!document.activeElement?.closest?.("#root input, #root textarea, #root select");
+const TEXT_FIELDS = "#root input:not([type]), #root input[type=text], #root input[type=search], #root textarea";
+const busy = () => pointerDown || S.editing || !!document.activeElement?.closest?.(TEXT_FIELDS);
 
 /** 后台刷新推来的新数据。用户正在操作时先存着，等松手或离开输入框再更新，不打断设置。 */
 let pending = null;
@@ -49,7 +51,11 @@ function flushPending() {
   pending = null;
   render();
 }
-window.addEventListener("pointerup", () => { pointerDown = false; setTimeout(flushPending, 300); }, true);
+// 在窗口外松开鼠标、或被系统打断时收不到 pointerup，靠 pointercancel / blur 复位
+const released = () => { pointerDown = false; setTimeout(flushPending, 300); };
+window.addEventListener("pointerup", released, true);
+window.addEventListener("pointercancel", released, true);
+window.addEventListener("blur", released);
 document.addEventListener("focusout", () => setTimeout(flushPending, 300));
 
 function updateImages(d) {
