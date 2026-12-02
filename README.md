@@ -67,7 +67,7 @@ cargo run -p periph-cli -- led off
 
 ## 许可证
 
-[GPL-3.0-or-later](LICENSE)。你可以自由使用、修改和再发布；再发布修改版时必须同样以 GPL-3.0 开源并附上源代码。
+[AGPL-3.0-or-later](LICENSE)。你可以自由使用、修改和再发布；再发布修改版时必须同样以 AGPL-3.0 开源并附上源代码；如果把修改版作为网络服务提供给他人使用，也必须向使用者提供源代码。
 
 - 罗技 HID++ 部分参考了 [Solaar](https://github.com/pwr-Solaar/Solaar)（GPL-2.0-or-later）和 [libratbag](https://github.com/libratbag/libratbag)（MIT）的公开资料，代码为自行编写。
 - 主题包是数据而非程序，作者可以为自己的主题选择任意许可证（建议 CC-BY-4.0），在 `theme.json` 的 `license` 字段注明。
