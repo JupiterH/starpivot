@@ -65,6 +65,50 @@ export function nameControls(d, ctx) {
   return box;
 }
 
+const PENCIL = `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+
+/**
+ * 设备大标题：鼠标移上去时名字旁边出现铅笔按钮，点它就地改名（「自定义」分区里的改名是同一件事）。
+ * 回车或点别处保存，Esc 放弃；清空后保存表示恢复设备自己的名字。
+ */
+export function nameTitle(d, ctx, tag = "h1") {
+  const el = h(`${tag}.name-title`, { part: "device-name" });
+  // 铅笔和名字的最后一个词（中文是最后一个字）绑在一起不折行，名字折行时铅笔不会单独掉到下一行留出空白
+  const view = () => {
+    const label = d.label;
+    const cut = /\s/.test(label.trim()) ? label.search(/\S+\s*$/) : Math.max(0, label.length - 1);
+    put(el, h("span.name-text", {}, label.slice(0, cut),
+      h("span.name-tail", {}, label.slice(cut),
+        h("button.name-edit", { type: "button", part: "rename", title: "改名", "aria-label": `给「${label}」改名`, html: PENCIL,
+          onclick: (e) => { e.stopPropagation(); edit(); } }))));
+  };
+  const edit = () => {
+    // 输入框至少和原来的名字一样宽（标题所在的容器可能是按内容收缩的，100% 宽会被压窄）
+    const textW = el.querySelector(".name-text")?.getBoundingClientRect().width ?? 0;
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      const v = input.value.trim();
+      if (save && v !== d.label) ctx.renameDevice(d, v); else view();
+    };
+    const input = h("input.name-input", { value: d.label, maxlength: "40", placeholder: d.name, "aria-label": "设备名称", spellcheck: "false",
+      onkeydown: (e) => {
+        if (e.key === "Enter") { e.preventDefault(); finish(true); }
+        if (e.key === "Escape") { e.stopPropagation(); finish(false); }
+      },
+      onclick: (e) => e.stopPropagation(),
+      onblur: () => finish(true) });
+    const room = el.parentElement?.clientWidth ?? Infinity;  // 最宽不超过标题所在的区域，名字更长就在框里横向滚动
+    if (textW) input.style.minWidth = `${Math.min(Math.ceil(textW) + 8, room)}px`;
+    put(el, input);
+    input.focus();
+    input.select();
+  };
+  view();
+  return el;
+}
+
 /** 「换设备图片」和「恢复默认图片」按钮。 */
 export function imageControls(d, ctx) {
   const input = h("input", { type: "file", accept: IMAGE_TYPES, hidden: true,
