@@ -4,6 +4,8 @@
 pub const FEATURE_BATTERY_STATUS: u16 = 0x1000;
 pub const FEATURE_BATTERY_VOLTAGE: u16 = 0x1001;
 pub const FEATURE_UNIFIED_BATTERY: u16 = 0x1004;
+/// G 系列耳机的 ADC 电压测量（HeadsetControl）。
+pub const FEATURE_ADC_MEASUREMENT: u16 = 0x1F20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum ChargeState {
@@ -83,6 +85,17 @@ pub fn decode_voltage(p: &[u8]) -> Battery {
         ChargeState::Discharging
     };
     Battery { percent: Some(voltage_to_percent(mv)), level: None, state, millivolts: Some(mv) }
+}
+
+/// 0x1F20 ADC Measurement，函数 0 的回包：电压（mV，大端）+ 标志位。
+/// 标志位 bit0 = 耳机已连接，bit1 = 充电中。耳机没连接时返回 None。
+pub fn decode_adc(p: &[u8]) -> Option<Battery> {
+    let mv = u16::from_be_bytes([p[0], p[1]]);
+    if p[2] & 0x01 == 0 || mv < 2500 {
+        return None;
+    }
+    let state = if p[2] & 0x02 != 0 { ChargeState::Charging } else { ChargeState::Discharging };
+    Some(Battery { percent: Some(voltage_to_percent(mv)), level: None, state, millivolts: Some(mv) })
 }
 
 /// 锂电池电压到百分比的近似换算（对照表来自 Solaar）。

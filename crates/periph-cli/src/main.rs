@@ -1,39 +1,51 @@
 //! 命令行冒烟测试工具：
-//!   periph list                         列出在线设备、电量、DPI、灯区
+//!   periph list                         列出所有驱动读到的设备、电量、DPI、灯区
+//!   periph families                     列出内置和用户的设备数据
 //!   periph dpi <数值> [--name 关键字]    设置 DPI
 //!   periph led static <RRGGBB> [--name 关键字]
 //!   periph led breathe <RRGGBB> [周期ms] [--name 关键字]
 //!   periph led cycle [周期ms] [--name 关键字]
 //!   periph led off [--name 关键字]
+//! 环境变量 PERIPH_DEVICES_DIR 指定额外的设备数据文件夹。
+
+use std::path::PathBuf;
 
 use hidpp::battery::Battery;
-use hidpp::device::{Device, Transport};
 use hidpp::led::Effect;
-use hidpp::transport::{discover, HidTransport};
+use periph::drivers::families::Families;
+use periph::drivers::Driver;
+use periph::{DeviceInfo, Hub, Setting};
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let name_filter = take_flag(&mut args, "--name").map(|s| s.to_lowercase());
+    let user_dir = std::env::var_os("PERIPH_DEVICES_DIR").map(PathBuf::from);
     let result = match args.first().map(String::as_str) {
-        Some("list") | None => list(),
-        Some("dpi") => args.get(1).and_then(|v| v.parse().ok()).ok_or("用法：periph dpi <数值>".into()).and_then(|v| {
-            for_each(name_filter.as_deref(), |d| d.set_dpi(v).map(|_| format!("DPI 已设为 {v}")))
-        }),
-        Some("led") => parse_effect(&args[1..]).and_then(|e| {
-            for_each(name_filter.as_deref(), |d| {
-                let zones = d.led_zones()?;
-                for z in &zones {
-                    d.set_effect(z, &e)?;
-                }
-                Ok(format!("{} 个灯区已设置", zones.len()))
-            })
-        }),
+        Some("list") | None => hub(&user_dir).map(|mut h| list(&mut h)),
+        Some("families") => {
+            families(&user_dir);
+            Ok(())
+        }
+        Some("dpi") => args
+            .get(1)
+            .and_then(|v| v.parse().ok())
+            .ok_or("用法：periph dpi <数值>".to_string())
+            .and_then(|v| apply(&user_dir, name_filter.as_deref(), Setting::Dpi(v))),
+        Some("led") => parse_effect(&args[1..]).and_then(|e| apply(&user_dir, name_filter.as_deref(), Setting::Effect(e))),
         Some(other) => Err(format!("不认识的命令：{other}")),
     };
     if let Err(e) = result {
         eprintln!("错误：{e}");
         std::process::exit(1);
     }
+}
+
+fn hub(user_dir: &Option<PathBuf>) -> Result<Hub, String> {
+    let h = Hub::new(user_dir.as_deref())?;
+    for p in h.problems() {
+        eprintln!("设备数据有问题：{p}");
+    }
+    Ok(h)
 }
 
 fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
@@ -73,72 +85,58 @@ fn fmt_battery(b: &Battery) -> String {
     s
 }
 
-/// 对每个在线设备执行操作；--name 过滤设备名。
-fn for_each(
-    filter: Option<&str>,
-    mut f: impl FnMut(&mut Device<HidTransport>) -> hidpp::device::Result<String>,
-) -> Result<(), String> {
+/// 对名字匹配的在线设备修改设置。
+fn apply(user_dir: &Option<PathBuf>, filter: Option<&str>, setting: Setting) -> Result<(), String> {
+    let mut h = hub(user_dir)?;
+    let targets: Vec<DeviceInfo> =
+        h.poll(true).into_iter().filter(|d| d.online && filter.is_none_or(|f| d.name.to_lowercase().contains(f))).collect();
     let mut hit = 0;
-    for ep in discover().map_err(|e| e.to_string())? {
-        for idx in ep.online_devices() {
-            let mut d = Device::new(&ep.transport, idx);
-            let name = d.name().unwrap_or_else(|_| ep.transport.product.clone());
-            if filter.is_some_and(|f| !name.to_lowercase().contains(f)) {
-                continue;
+    for d in targets {
+        match h.apply(&d.key, &setting) {
+            Ok(()) => {
+                hit += 1;
+                println!("{}：已设置", d.name);
             }
-            match f(&mut d) {
-                Ok(msg) => {
-                    hit += 1;
-                    println!("{name}：{msg}");
-                }
-                Err(hidpp::device::Error::Unsupported(id)) => println!("{name}：跳过（不支持 0x{id:04X}）"),
-                Err(e) => println!("{name}：失败，{e}"),
-            }
+            Err(e) => println!("{}：{e}", d.name),
         }
     }
     if hit == 0 { Err("没有设备执行成功".into()) } else { Ok(()) }
 }
 
-fn list() -> Result<(), String> {
-    let eps = discover().map_err(|e| e.to_string())?;
-    if eps.is_empty() {
-        println!("没找到罗技 HID++ 接口（接收器没插，或设备没连上）");
+fn list(h: &mut Hub) {
+    let devs = h.poll(true);
+    if devs.is_empty() {
+        println!("没有找到设备");
     }
-    for ep in &eps {
-        let t = &ep.transport;
-        println!(
-            "[{}] {} (046d:{:04x}){}",
-            if ep.is_receiver { "接收器" } else { "直连" },
-            t.product,
-            t.product_id,
-            if t.long_only() { " 仅长报文" } else { "" }
-        );
-        let online = ep.online_devices();
-        if online.is_empty() {
-            println!("  （没有在线设备）");
+    for d in devs {
+        println!("[{}] {}（{}，{}）{}", d.driver, d.name, d.conn, d.key, if d.online { "" } else { " 离线" });
+        println!("    来源：{}", d.source);
+        match &d.battery {
+            Some(b) => println!("    电量：{}", fmt_battery(b)),
+            None => println!("    电量：读不到"),
         }
-        for idx in online {
-            let mut d = Device::new(t, idx);
-            let ver = d.ping().map(|(a, b)| format!("{a}.{b}")).unwrap_or_default();
-            println!("  #{idx:02X} {}  HID++ {ver}", d.name().unwrap_or_else(|e| format!("（名字读取失败：{e}）")));
-            match d.battery() {
-                Ok(b) => println!("    电量：{}", fmt_battery(&b)),
-                Err(e) => println!("    电量：{e}"),
-            }
-            match d.dpi() {
-                Ok((c, cur, def)) => println!("    DPI：当前 {cur}，默认 {def}，可选 {c:?}"),
-                Err(e) => println!("    DPI：{e}"),
-            }
-            match d.led_zones() {
-                Ok(zs) => {
-                    for z in zs {
-                        let ids: Vec<String> = z.effects.iter().map(|e| format!("{:#06x}", e.id)).collect();
-                        println!("    灯区 {}（位置 {}）：效果 {}", z.zone, z.location, ids.join(" "));
-                    }
-                }
-                Err(e) => println!("    灯光：{e}"),
-            }
+        if let Some(dpi) = &d.dpi {
+            println!("    DPI：当前 {}，默认 {}，可选 {:?}", dpi.current, dpi.default, dpi.choices);
+        }
+        if let Some(r) = &d.rate {
+            println!("    回报率：{} Hz，可选 {:?}", r.current, r.choices);
+        }
+        for z in &d.zones {
+            let ids: Vec<String> = z.effects.iter().map(|e| format!("{:#06x}", e.id)).collect();
+            println!("    灯区 {}（位置 {}）：效果 {}", z.zone, z.location, ids.join(" "));
         }
     }
-    Ok(())
+}
+
+fn families(user_dir: &Option<PathBuf>) {
+    let f = Families::load(user_dir.as_deref());
+    let mut total = 0;
+    for fam in f.families() {
+        total += fam.device_count();
+        println!("{:<36} {} 个型号", fam.id(), fam.device_count());
+    }
+    println!("共 {} 份数据，{total} 个型号", f.families().len());
+    for p in f.problems() {
+        println!("有问题：{p}");
+    }
 }

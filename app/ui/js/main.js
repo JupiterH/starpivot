@@ -4,7 +4,7 @@ import * as api from "./api.js";
 import * as store from "./store.js";
 import * as W from "./widgets.js";
 import { fromBackend, effectOf } from "./model.js";
-import { demoDevices } from "./demo.js";
+import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
 import { drawPicker } from "./picker.js";
 import * as vn from "./layouts/vn.js";
@@ -17,7 +17,8 @@ const LAYOUTS = {
   setlist: { name: "演出歌单", desc: "编号列出设备，右侧成员介绍", render: setlist.render },
 };
 
-const S = { devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], host: "Mac" };
+const S = { devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
+  settings: { low_battery_alert: 20 } };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
 
@@ -31,12 +32,32 @@ async function refresh() {
   render();
 }
 
-/** 后台刷新推来的新数据：只更新电量等读数，不打断正在进行的设置。 */
+/** 用户正在操作：按着鼠标（拖滑块、涂键盘）、焦点在文字输入框里，或正在编辑按键。
+ *  滑块、复选框、取色器松手后焦点会留在上面，不能算「正在操作」，否则后台数据永远进不来。 */
+let pointerDown = false;
+window.addEventListener("pointerdown", () => (pointerDown = true), true);
+const TEXT_FIELDS = "#root input:not([type]), #root input[type=text], #root input[type=search], #root textarea";
+const busy = () => pointerDown || S.editing || !!document.activeElement?.closest?.(TEXT_FIELDS);
+
+/** 后台刷新推来的新数据。用户正在操作时先存着，等松手或离开输入框再更新，不打断设置。 */
+let pending = null;
 function onBackend(raw) {
   if (demoOn()) return;
-  S.devices = raw.map((r) => fromBackend(r, S.host));
+  pending = raw;
+  flushPending();
+}
+function flushPending() {
+  if (!pending || busy()) return;
+  S.devices = pending.map((r) => fromBackend(r, S.host));
+  pending = null;
   render();
 }
+// 在窗口外松开鼠标、或被系统打断时收不到 pointerup，靠 pointercancel / blur 复位
+const released = () => { pointerDown = false; setTimeout(flushPending, 300); };
+window.addEventListener("pointerup", released, true);
+window.addEventListener("pointercancel", released, true);
+window.addEventListener("blur", released);
+document.addEventListener("focusout", () => setTimeout(flushPending, 300));
 
 function updateImages(d) {
   // 灯光变化时只更新设备图的发光，不重画整页
@@ -44,7 +65,7 @@ function updateImages(d) {
   document.querySelectorAll(`[data-part=device-image][data-dev="${CSS.escape(d.key)}"]`).forEach((el) => {
     el.style.setProperty("--glow", lit ? (L.effect === "custom" ? "var(--accent)" : L.color) : "transparent");
     el.style.setProperty("--glow-period", (L.period ?? 4000) + "ms");
-    el.dataset.state = lit ? `lit ${L.effect}` : "";
+    el.dataset.state = [lit && "lit", lit && L.effect, d.online === false && "offline"].filter(Boolean).join(" ");
   });
 }
 
@@ -69,11 +90,39 @@ const actions = {
   },
 };
 
+/** 电量历史：演示设备用生成的数据，真实设备向后端要。 */
+const loadHistory = (d) => (d.demo ? Promise.resolve(demoHistory(d)) : api.deviceHistory(d.key, 24));
+
+/** 复制到剪贴板（webview 没有剪贴板权限时退回旧办法）。 */
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return; } catch { /* 退回下面的办法 */ }
+  const ta = Object.assign(document.createElement("textarea"), { value: text });
+  document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
+}
+
+/** 把没识别的设备信息复制下来，用来申请支持（不含序列号和系统路径）。 */
+async function copyUnrecognized() {
+  try {
+    const text = await api.unrecognizedDevices();
+    await copyText(text);
+    toast("已复制没识别的设备信息，可以贴到 GitHub issue 里申请支持");
+  } catch (e) { toast(`复制失败：${e}`, true); }
+}
+
+async function setAlert(threshold) {
+  try {
+    await api.setLowBatteryAlert(threshold);
+    S.settings.low_battery_alert = threshold;
+    toast(threshold == null ? "已关闭低电量提醒" : `电量降到 ${threshold}% 时提醒`);
+  } catch (e) { toast(`保存失败：${e}`, true); }
+  render();
+}
+
 // ---------- 渲染 ----------
 const selected = () => S.devices.find((d) => d.key === S.selKey) ?? null;
 const currentTheme = () => S.themes.find((t) => t.id === store.get("theme")) ?? S.themes[0];
 
-function go(patch) { Object.assign(S, patch); render(); }
+function go(patch) { Object.assign(S, patch); render(); if (pending) setTimeout(flushPending, 0); }
 
 function render() {
   const layout = LAYOUTS[store.get("layout")] ? store.get("layout") : "setlist";
@@ -81,7 +130,7 @@ function render() {
   const ctx = {
     devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
-    go, refresh, imageEl: null,
+    go, refresh, imageEl: null, loadHistory, copyUnrecognized: api.inApp ? copyUnrecognized : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
@@ -92,12 +141,14 @@ function render() {
   LAYOUTS[layout].render(root, ctx);
   if (scroll) { const p = root.querySelector("[data-part=panel], .set-body"); if (p) p.scrollTop = scroll; }
   drawPicker({
-    layouts: LAYOUTS, layout, themes: S.themes, theme: currentTheme()?.id, errors: S.themeErrors,
+    layouts: LAYOUTS, layout, themes: S.themes, theme: currentTheme()?.id, errors: S.themeErrors, deviceProblems: S.deviceProblems,
     demo: demoOn(), inApp: api.inApp,
     onLayout: (id) => { store.set("layout", id); render(); },
     onTheme: (id) => { store.set("theme", id); applyTheme(currentTheme()); render(); },
     onDemo: (on) => { store.set("demo", on); refresh(); },
     onOpenDir: () => api.openThemesDir().catch((e) => toast(`打不开主题文件夹：${e}`, true)),
+    alert: S.settings.low_battery_alert, onAlert: setAlert, onCopyUnrecognized: copyUnrecognized,
+    onOpenDevicesDir: () => api.openDevicesDir().catch((e) => toast(`打不开设备数据文件夹：${e}`, true)),
     onReload: reloadThemes,
   });
 }
@@ -121,6 +172,8 @@ window.addEventListener("keydown", (e) => {
 (async () => {
   window.__uiLog?.("main start");
   S.host = await api.hostOs();
+  S.deviceProblems = await api.deviceDataProblems().catch(() => []);
+  S.settings = await api.getSettings().catch(() => S.settings);
   await reloadThemes();
   api.onDevices(onBackend);
   await refresh();

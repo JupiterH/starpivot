@@ -1,6 +1,6 @@
 // 三种布局共用的控件。结构和交互在这里，外观由布局 CSS + 主题决定。
 import { h, put, toast } from "./dom.js";
-import { pct, pctText, typeText } from "./model.js";
+import { pct, pctText, typeText, isLow, ageText, etaText } from "./model.js";
 import { NJ98 } from "./keyboards/nj98.js";
 
 const KEYBOARD_LAYOUTS = { nj98: NJ98 };
@@ -27,24 +27,87 @@ export function slider(label, { min, max, step, value, fmt = (v) => v, onInput =
 export function battery(d) {
   if (!d.battery) return h("div.battery", { part: "battery" }, h("div.battery-num", {}, "—"), h("div.battery-sub", {}, "读不到电量"));
   const p = pct(d);
-  const level = p <= 10 ? "critical" : p <= 20 ? "low" : "ok";
-  const sub = [d.battery.charging ? "充电中" : d.battery.full ? "已充满" : "使用电池", d.battery.mv ? `${(d.battery.mv / 1000).toFixed(2)} V` : null];
+  const level = isLow(d) ? (p <= 10 ? "critical" : "low") : "ok";
+  const age = ageText(d);
+  const sub = [d.online === false ? "离线，显示上次的读数" : d.battery.charging ? "充电中" : d.battery.full ? "已充满" : "使用电池",
+    age ? `读到于 ${age}` : null,
+    d.battery.approx ? "按电压估算" : null,
+    d.battery.mv ? `${(d.battery.mv / 1000).toFixed(2)} V` : null];
   return h("div.battery", { part: "battery", state: [level !== "ok" && "low-battery", level === "critical" && "critical", d.battery.charging && "charging"], "data-level": level },
     h("div.battery-num", {}, pctText(d), d.battery.charging ? h("span.bolt", {}, "⚡") : null),
     h("div.battery-bar", {}, h("div.battery-fill", { style: { width: p + "%" } })),
-    h("div.battery-sub", {}, sub.filter(Boolean).join(" · ")));
+    h("div.battery-sub", {}, sub.filter(Boolean).join(" · ")),
+    etaText(d) ? h("div.battery-eta", { part: "eta" }, etaText(d)) : null);
+}
+
+// ---------- 电量曲线 ----------
+const PAST_H = 24, FUTURE_H = 12;
+
+/** 过去 24 小时的电量曲线，右边 12 小时是按剩余时间画的虚线预测。数据异步加载。 */
+export function historyChart(d, ctx) {
+  const box = h("div.history", { part: "history" }, h("p.muted", {}, "正在读取电量历史…"));
+  if (!d.battery) { box.replaceChildren(); return box; }
+  ctx.loadHistory(d).then((pts) => drawHistory(box, d, pts)).catch(() => box.replaceChildren());
+  return box;
+}
+
+function drawHistory(box, d, pts) {
+  const now = Date.now() / 1000;
+  const t0 = now - PAST_H * 3600, t1 = now + FUTURE_H * 3600;
+  const W = 360, Hh = 90;
+  const x = (t) => ((t - t0) / (t1 - t0)) * W;
+  const y = (p) => Hh - (p / 100) * Hh;
+  pts = pts.filter((p) => p.t >= t0);
+  if (pts.length < 2) {
+    put(box, h("p.muted", {}, "电量数据还不够，用一阵子后这里会出现最近 24 小时的曲线。"));
+    return;
+  }
+  // 按「新的一段」或「充电状态变化」切开，充电段用强调色
+  const runs = [];
+  for (const p of pts) {
+    const last = runs.at(-1);
+    if (!last || p.start || last.chg !== p.chg) {
+      const run = { chg: p.chg, pts: [] };
+      // 充放电切换处接上前一个点，曲线不断开；真正的空白（start）不接
+      if (last && !p.start) run.pts.push(last.pts.at(-1));
+      runs.push(run);
+    }
+    runs.at(-1).pts.push(p);
+  }
+  const ns = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${Hh}`, preserveAspectRatio: "none", class: "history-svg", role: "img", "aria-label": "最近 24 小时电量曲线" });
+  for (const g of [0, 50, 100]) svg.append(el("line", { x1: 0, x2: W, y1: y(g), y2: y(g), class: "history-grid" }));
+  svg.append(el("line", { x1: x(now), x2: x(now), y1: 0, y2: Hh, class: "history-now" }));
+  for (const r of runs) {
+    svg.append(el("polyline", { points: r.pts.map((p) => `${x(p.t).toFixed(1)},${y(p.pct).toFixed(1)}`).join(" "), class: r.chg ? "history-line charging" : "history-line" }));
+  }
+  // 预测：从最后一个点按估算速度延伸，最多画到 12 小时后（放电到 0、充电到 100）
+  const lastP = pts.at(-1);
+  if (d.eta && d.online !== false && lastP) {
+    const target = d.eta.charging ? 100 : 0;
+    const tEnd = lastP.t + d.eta.minutes * 60;
+    const tClip = Math.min(tEnd, t1);
+    const pClip = lastP.pct + (target - lastP.pct) * ((tClip - lastP.t) / Math.max(1, tEnd - lastP.t));
+    svg.append(el("polyline", { points: `${x(lastP.t)},${y(lastP.pct)} ${x(tClip)},${y(pClip)}`, class: "history-line forecast" }));
+  }
+  put(box,
+    h("div.history-head", {}, h("span.field-label", {}, "最近 24 小时"), h("span.muted", {}, d.eta ? "虚线是预测" : "")),
+    svg,
+    h("div.history-axis", {}, h("span", {}, "24 小时前"), h("span", {}, "现在"), h("span", {}, "12 小时后")));
 }
 
 /** 电平表样式的电量格。 */
 export function meter(d, n = 12) {
   const p = pct(d), lit = Math.round((p / 100) * n);
-  return h("div.meter", { part: "meter", state: p <= 20 ? "low-battery" : null },
+  return h("div.meter", { part: "meter", state: isLow(d) ? "low-battery" : null },
     Array.from({ length: n }, (_, k) => h("i", { state: k < lit ? "on" : null })));
 }
 
 export function info(d) {
   const rows = [["类型", typeText[d.type]], ["品牌", d.brand], ["连接", d.conn], ["这台电脑", d.host],
-    d.rate ? ["回报率", d.rate.current + " Hz"] : null, d.dpi ? ["DPI", d.dpi.current] : null];
+    d.rate ? ["回报率", d.rate.current + " Hz"] : null, d.dpi ? ["DPI", d.dpi.current] : null,
+    d.source ? ["读数来源", d.source] : null];
   return h("dl.info", { part: "info" }, rows.filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))));
 }
 
@@ -111,14 +174,17 @@ export function keyPainter(L, ctx) {
     keys.map((k) => {
       const el = h("button.kb-key", { part: k.knob ? "knob" : "key", title: k.name,
         style: { left: (k.x / W) * 100 + "%", top: (k.y / H) * 100 + "%", width: (k.w / W) * 100 + "%", height: (k.h / H) * 100 + "%" },
-        onpointerdown: (e) => { if (k.knob) return; e.preventDefault(); painting = true; paint(el, k); },
+        onpointerdown: (e) => {
+          if (k.knob) return;
+          e.preventDefault(); painting = true; paint(el, k);
+          // 只在这次按下期间监听松开，松开后自动移除，重画页面不会累积监听器
+          window.addEventListener("pointerup", () => (painting = false), { once: true });
+        },
         onpointerenter: () => { if (painting && !k.knob) paint(el, k); },
       }, k.knob ? "" : label(k.name));
       el._k = k; style(el, k);
       return el;
     }));
-  const stop = () => (painting = false);
-  window.addEventListener("pointerup", stop);
   const restyle = () => board.querySelectorAll(".kb-key").forEach((el) => style(el, el._k));
   const fill = (codes) => { for (const c of codes) erase ? delete pic()[c] : (pic()[c] = brush); restyle(); ctx.onLight(null); };
   const byName = (re) => keys.filter((k) => !k.knob && re.test(k.name)).map((k) => k.code);
@@ -253,6 +319,6 @@ export function sectionBody(d, sec, ctx) {
     case "perf": return performance(d, ctx);
     case "pad": return pad(d, ctx);
     case "keys": return keys(d, ctx);
-    default: return h("div.stack", { part: "overview" }, battery(d), info(d), d.note ? h("p.notice", { part: "notice" }, d.note) : null);
+    default: return h("div.stack", { part: "overview" }, battery(d), historyChart(d, ctx), info(d), d.note ? h("p.notice", { part: "notice" }, d.note) : null);
   }
 }
