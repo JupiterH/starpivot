@@ -1,0 +1,47 @@
+/* 布局「角色选择」的结构样式 */
+.sel { position: relative; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
+.sel-bg { position: absolute; inset: 0; background: var(--paper); overflow: hidden; }
+.sel-dots { position: absolute; right: 0; top: 0; bottom: 0; width: 45%; background: radial-gradient(circle, color-mix(in srgb, var(--ink) 12%, transparent) 1.6px, transparent 2px) 0 0 / 12px 12px;
+  -webkit-mask: linear-gradient(90deg, transparent, #000); mask: linear-gradient(90deg, transparent, #000); }
+.sel-top { position: relative; display: flex; justify-content: space-between; align-items: center; padding: 18px 28px 0; }
+.sel-logo { display: flex; align-items: center; gap: 8px; font: 900 22px/1 var(--display); letter-spacing: 3px; }
+.sel-logo span { color: var(--accent); }
+.sel-main { position: relative; display: grid; grid-template-columns: 1fr minmax(360px, 420px); gap: 20px; padding: 0 28px; min-height: 0; }
+.sel-stage { position: relative; display: grid; grid-template-columns: 50px 1fr 50px; align-items: center; min-height: 0; }
+.sel-arrow { width: 46px; height: 46px; border-radius: 50%; border: 1.5px solid var(--ink); background: var(--panel); font-size: 26px; line-height: 1; transition: transform .15s; }
+.sel-arrow:hover { transform: scale(1.08); }
+.sel-hero { position: relative; height: 100%; display: grid; place-items: center; animation: sel-in .4s cubic-bezier(.2, .8, .2, 1); }
+@keyframes sel-in { from { opacity: 0; transform: translateX(24px); } }
+.sel-name { position: absolute; left: 4%; top: 5%; z-index: 2; }
+.sel-name h1 { margin: 6px 0 0; font-size: 44px; font-weight: 900; letter-spacing: 2px; }
+.sel-name p { margin: 0; color: var(--muted); font-weight: 600; }
+.sel-figure { position: relative; z-index: 1; width: min(380px, 62%); aspect-ratio: 4 / 3; margin: 70px 0 40px; animation: bob 3.2s ease-in-out infinite; }
+.sel-figure:has([data-type=keyboard]) { width: min(560px, 80%); aspect-ratio: 8 / 3; }
+.sel-figure .dev-img { width: 100%; height: 100%; }
+.sel-pedestal { position: absolute; bottom: 15%; left: 50%; transform: translateX(-50%); width: min(420px, 72%); aspect-ratio: 4 / 1; }
+.sel-pedestal i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--ink) 25%, transparent); }
+.sel-pedestal i:nth-child(1) { background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 35%, transparent), transparent); }
+.sel-pedestal i:nth-child(2) { inset: 18%; border-style: dashed; animation: spin 14s linear infinite; }
+.sel-pedestal i:nth-child(3) { inset: -10%; border-width: 1px; opacity: .6; }
+.sel-hp { position: absolute; bottom: 4%; left: 50%; transform: translateX(-50%); width: min(320px, 60%); display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center;
+  background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 8px 14px; }
+.sel-hp > span { font: 900 11px var(--display); letter-spacing: 1px; color: var(--muted); }
+.sel-hp .battery { grid-template-columns: 1fr auto; gap: 2px 10px; }
+.sel-hp .battery-num { font-size: 16px; order: 2; }
+.sel-hp .battery-sub { display: none; }
+.sel-panel { align-self: center; max-height: calc(100vh - 220px); overflow-y: auto; background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 0 20px 20px; box-shadow: var(--shadow); }
+.sel-tabs { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; padding: 16px 0 12px; background: var(--panel); }
+.sel-tabs button { border: 1.5px solid transparent; background: none; color: var(--muted); font-weight: 900; padding: 5px 14px; border-radius: var(--radius); }
+.sel-tabs button[data-state~=selected] { background: var(--ink); color: var(--panel); }
+.sel-roster { position: relative; display: flex; justify-content: center; gap: 22px; padding: 10px 0 22px; }
+.sel-slot { border: 0; background: none; display: grid; justify-items: center; gap: 6px; padding: 0; }
+.sel-diamond { width: 60px; height: 60px; transform: rotate(45deg); border-radius: 10px; background: var(--panel); border: 1.5px solid var(--ink); display: grid; place-items: center; overflow: hidden; transition: .2s; }
+.sel-diamond-in { width: 120%; height: 120%; transform: rotate(-45deg); padding: 10px; }
+.sel-diamond-in .dev-img { width: 100%; height: 100%; }
+.sel-diamond-in img { filter: none !important; animation: none !important; }
+.sel-slot:hover .sel-diamond { transform: rotate(45deg) translate(-3px, -3px); }
+.sel-slot[data-state~=selected] .sel-diamond { box-shadow: 4px 4px 0 var(--accent); }
+.sel-slot-name { font-weight: 900; font-size: 12px; margin-top: 6px; }
+.sel-slot-bar { width: 52px; height: 5px; border-radius: 3px; background: var(--paper-2); overflow: hidden; }
+.sel-slot-bar i { display: block; height: 100%; background: var(--ink); }
+.sel-slot[data-state~=low-battery] .sel-slot-bar i { background: var(--bad); }

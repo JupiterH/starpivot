@@ -1,0 +1,21 @@
+{
+  "apiVersion": 1,
+  "id": "plain",
+  "name": "素白",
+  "author": "Starpivot",
+  "version": "1.0.0",
+  "license": "GPL-3.0-or-later",
+  "description": "只用配色、不加装饰的简洁主题，也是「只写 tokens 就能做主题」的示例",
+  "tokens": {
+    "paper": "#f4f5f7",
+    "ink": "#1f2328",
+    "muted": "#6b7280",
+    "line": "#e3e6ea",
+    "panel": "#ffffff",
+    "accent": "#e98fb4",
+    "palette": ["#e98fb4", "#e6b84c", "#5b8def", "#e0605f", "#4fb39a"],
+    "font": "-apple-system, \"PingFang SC\", \"Microsoft YaHei UI\", \"Segoe UI\", sans-serif",
+    "displayFont": "-apple-system, \"PingFang SC\", \"Segoe UI\", sans-serif",
+    "radius": 12
+  }
+}

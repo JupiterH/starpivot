@@ -1,0 +1,126 @@
+# 主题接口 v1
+
+> 状态：已实现（2026-12-02）。内置主题「乐队」「素白」和示例主题 `examples/themes/night-show` 都按这份接口写。
+
+## 目标
+
+- 别人不改程序代码，只写 JSON + CSS + 图片，就能做出一套完整外观。
+- 主题不能拿到设备控制权：本程序能改键、改灯、读设备，主题里**不允许 JS**。
+- 程序升级后，旧主题尽量不坏：只承诺下面列出的「公开接口」，其余内部类名随时可能改。
+
+## 外观 = 布局 × 主题
+
+- **布局**决定页面结构，由程序内置：`vn`（视觉小说）、`select`（角色选择）、`setlist`（演出歌单）。
+- **主题**决定配色和装饰，任何布局都能搭配任何主题。主题 CSS 可以用 `body[data-layout=…]` 针对某种布局单独设计。
+- 用户在右下角「🎨 外观」里分别选择，选择会被记住。
+
+## 主题包结构
+
+```
+my-theme/
+  theme.json      清单（必需）
+  theme.css       样式（可选，文件名固定）
+  assets/         图片、字体（可选，只能引用包内文件）
+```
+
+安装：「外观 → 打开主题文件夹」，把主题文件夹放进去，再点「重新载入主题」。
+
+- macOS：`~/Library/Application Support/com.jupiterh.starpivot/themes/<文件夹>/`
+- Windows：`%APPDATA%\com.jupiterh.starpivot\themes\<文件夹>\`
+
+加载失败的主题会被跳过，原因显示在「外观」面板里。
+
+## theme.json
+
+```json
+{
+  "apiVersion": 1,
+  "id": "night-show",
+  "name": "夜场",
+  "author": "someone",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "description": "一句话介绍，显示在外观面板里",
+  "tokens": {
+    "paper": "#1d1b24",
+    "ink": "#f1ece4",
+    "muted": "#a39fad",
+    "line": "#3a3644",
+    "panel": "#26232f",
+    "accent": "#ff8fbf",
+    "palette": ["#ff8fbf", "#ffd166", "#6fb3ff", "#ff6b6b", "#5fd3b6"],
+    "font": "PingFang SC, Microsoft YaHei UI, sans-serif",
+    "displayFont": "Avenir Next Condensed, sans-serif",
+    "radius": 10
+  },
+  "images": { "logitech:pro-wireless": "assets/gpw.png" }
+}
+```
+
+| 字段 | 必需 | 说明 |
+|---|---|---|
+| `apiVersion` | 是 | 目前是 `1` |
+| `id` | 是 | 小写字母、数字、连字符，2~41 个字符，不能和已有主题重复 |
+| `name` | 是 | 显示名 |
+| `author` / `version` / `license` / `description` | 否 | 显示在外观面板里；`license` 建议填 |
+| `tokens` | 否 | 配色和字体，转成下表的 CSS 变量。只写这一项就是一套完整主题（见内置的「素白」） |
+| `tokens.palette` | 否 | 最多 8 个颜色：灯光取色、设备代表色、彩虹循环动画都用它 |
+| `images` | 否 | 给设备型号换图，值是包内相对路径（不能含 `..`） |
+
+设备型号 id：`logitech:pro-wireless`、`logitech:m650`、`microsoft:xbox-wireless`、`nintendo:switch-pro`、`keydous:nj98`；其他罗技设备是 `logitech:<名称>`。
+
+## 公开接口（承诺稳定）
+
+### CSS 变量
+
+| 变量 | 来自 | 含义 |
+|---|---|---|
+| `--paper` | `tokens.paper` | 页面底色 |
+| `--ink` | `tokens.ink` | 主文字、线条、深色按钮 |
+| `--muted` | `tokens.muted` | 次要文字 |
+| `--line` | `tokens.line` | 分隔线、浅边框 |
+| `--panel` | `tokens.panel` | 卡片、输入框底色 |
+| `--accent` | `tokens.accent` | 选中态、强调（少量使用） |
+| `--palette-1` … `--palette-8` | `tokens.palette` | 配色 |
+| `--font` / `--display` | `tokens.font` / `displayFont` | 正文字体 / 标题字体 |
+| `--radius` | `tokens.radius` | 基础圆角（px） |
+| `--paper-2`、`--soft`、`--shadow` | 自动派生 | 稍深的底色、柔和底色、阴影 |
+| `--ok` / `--warn` / `--bad` | 自动派生 | 电量正常 / 偏低 / 很低的颜色（默认 ink / palette-2 / palette-4） |
+| `--device-color` | 程序设置 | 当前设备的代表色（演出歌单布局里） |
+| `--glow` | 程序设置 | 设备图上的灯光颜色（`[data-part=device-image]` 上） |
+
+### 结构钩子
+
+主题 CSS 只应该用 `data-part`、`data-state`、`body[data-layout]`、`body[data-theme]` 选择元素，不要用内部类名。
+
+**页面**：`app`（每种布局的根）、`backdrop`（背景层，放装饰用）、`header`、`logo`、`empty`（没有设备）、`toast`、`theme-picker`
+
+**设备**：`device-list`、`device-item`、`device-image`（内含 `img`，或没有图时的 `svg`）、`battery`、`meter`（电平表式电量）、`info`、`card`（小卡片）、`photo-frame`、`tape`
+
+**设置**：`panel`（设置区域）、`tabs`、`tab`、`segmented`、`option`、`button`、`slider`、`swatches`、`notice`、`overview`、`lighting`、`performance`、`gamepad`、`bindings`、`bind-row`、`bind-editor`、`keyboard`、`key`、`knob`
+
+**装饰件**：`chip`、`tag`、`stamp`、`ticket`
+
+**布局专属**：`vn-dialog`、`vn-name`、`choice`（视觉小说）；`select-stage`（角色选择）；`setlist-profile`（演出歌单）
+
+**状态**（`data-state` 可能有多个值，用 `~=` 匹配）：`selected`、`low-battery`、`critical`、`charging`、`lit`、`custom`；设备图上还有灯效名 `static` / `breathe` / `cycle` / `custom`；提示条出错时是 `error`。
+
+## 安全限制
+
+- 不执行主题里的任何脚本；`theme.json` 只当数据读。
+- 主题 CSS 里的 `@import` 会被删掉；`url()` 只保留包内相对路径和 `data:`，其余改成 `none`。
+- 程序的内容安全策略（CSP）禁止加载任何网络资源；本地文件只允许读主题文件夹。
+
+## 以后可能加
+
+- v2：第三方布局。布局需要 JS，计划放进沙盒 iframe，只能通过受限的消息接口读设备状态、发设置请求，并由用户逐项授权。
+- 主题市场 / 一键分享；导入 `.zip`；改文件后自动刷新。
+
+---
+
+# 开源状态
+
+1. **设备图片**：厂商产品图版权归厂商，已在 `.gitignore` 里排除。没有图时显示内置线稿；用户可以自己放图，主题也可以带图（主题作者要自己确认图片授权）。
+2. **NJ98 键位数据**（`app/ui/js/keyboards/nj98.js`）：从 Keydous 网页驱动读出的按键坐标和 HID 键码，属于事实性数据。**仓库改为公开前**，整理成我们自己的布局格式并注明来源。
+3. **协议实现**：罗技部分参考了 Solaar（GPL-2.0-or-later）和 libratbag（MIT）的公开资料，代码自行编写；Keydous 部分以后同样只参考、自行实现。
+4. **许可证**：GPL-3.0-or-later，全文见仓库根目录 `LICENSE`。主题包是数据，作者可以自选许可证。

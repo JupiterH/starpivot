@@ -1,0 +1,13 @@
+{
+  "name": "starpivot-app",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "tauri": "tauri",
+    "preview": "python3 -m http.server 8778 -d ui"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  },
+  "license": "GPL-3.0-or-later"
+}

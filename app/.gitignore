@@ -1,0 +1,4 @@
+node_modules/
+src-tauri/gen/
+# 厂商产品图，版权归厂商，不进仓库
+ui/assets/devices/

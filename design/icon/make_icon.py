@@ -1,0 +1,137 @@
+"""星枢 Starpivot 图标生成脚本。
+
+构图：中心一颗四角星（枢），外面一圈轨道，轨道上几颗小星（设备）用细线连向中心，
+像一个小星座围着枢纽转。按 macOS 图标规格：1024 画布、824 的圆角方形主体。
+
+用法：python3 make_icon.py [方案]   方案为 night / dawn / paper，不写则全部生成并拼对比图。
+"""
+import math
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter
+
+OUT = Path(__file__).parent
+S = 4  # 超采样倍数，画完再缩小，边缘更平滑
+N = 1024 * S
+
+SCHEMES = {
+    # 深夜蓝底：最像"星空"
+    "night": dict(bg=("#2c2f4a", "#1b1c2e"), ring="#e9e4f5", line="#e9e4f5", star="#f4a8c8", glow="#f4a8c8",
+                  sats=["#ffd36e", "#8fc1ff", "#7fdcc4", "#e9e4f5", "#ffd36e"]),
+    # 晨曦渐变：浅色，粉只在中心
+    "dawn": dict(bg=("#fdf6ef", "#e9e7f6"), ring="#3a3a55", line="#3a3a55", star="#ec8fb8", glow="#f6b7d2",
+                 sats=["#e6b84c", "#5b8def", "#4fb39a", "#3a3a55", "#e6b84c"]),
+    # 米白纸张：和内置主题配色一致
+    "paper": dict(bg=("#f7f2e8", "#efe7d8"), ring="#2a2930", line="#2a2930", star="#ec9bbd", glow="#ec9bbd",
+                  sats=["#f2c84b", "#4f8fd1", "#5fae9e", "#df5a5e", "#f2c84b"]),
+}
+
+
+def hex2rgb(h, a=255):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)) + (a,)
+
+
+def sparkle(cx, cy, r, p=3.4, rot=0.0, n=800):
+    """尖角四芒星：x = r·cos³ᐟ…（星芒曲线），p 越大腰越细、角越尖。"""
+    pts = []
+    for i in range(n):
+        t = 2 * math.pi * i / n
+        x = r * math.copysign(abs(math.cos(t)) ** p, math.cos(t))
+        y = r * math.copysign(abs(math.sin(t)) ** p, math.sin(t))
+        c, s_ = math.cos(rot), math.sin(rot)
+        pts.append((cx + x * c - y * s_, cy + x * s_ + y * c))
+    return pts
+
+
+def body_mask():
+    """macOS 风格圆角方形主体。"""
+    m = Image.new("L", (N, N), 0)
+    pad = 100 * S
+    ImageDraw.Draw(m).rounded_rectangle([pad, pad, N - pad, N - pad], radius=185 * S, fill=255)
+    return m
+
+
+def gradient(c1, c2):
+    a, b = hex2rgb(c1), hex2rgb(c2)
+    g = Image.new("RGBA", (1, 256))
+    for y in range(256):
+        t = y / 255
+        g.putpixel((0, y), tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(4)))
+    return g.resize((N, N))
+
+
+def make(name):
+    c = SCHEMES[name]
+    cx = cy = N / 2
+    img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    img.paste(gradient(*c["bg"]), (0, 0), body_mask())
+
+    art = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    d = ImageDraw.Draw(art)
+    R = 268 * S  # 轨道半径
+    # 轨道：一整圈细线 + 外面一圈更淡的虚线
+    d.ellipse([cx - R, cy - R, cx + R, cy + R], outline=hex2rgb(c["ring"], 210), width=7 * S)
+    R2 = 330 * S
+    for i in range(48):
+        if i % 2:
+            continue
+        a0 = 360 * i / 48
+        d.arc([cx - R2, cy - R2, cx + R2, cy + R2], a0, a0 + 360 / 48 * 0.9, fill=hex2rgb(c["ring"], 90), width=4 * S)
+
+    # 轨道上的小星（设备），连线指向中心
+    angles = [-62, 22, 96, 158, 232]
+    sizes = [30, 24, 34, 22, 26]
+    for ang, sz, col in zip(angles, sizes, c["sats"]):
+        t = math.radians(ang)
+        x, y = cx + R * math.cos(t), cy + R * math.sin(t)
+        # 连线：从小星到中心星外缘，留出空隙
+        gap0, gap1 = (sz + 18) * S, 150 * S
+        x0, y0 = x - gap0 * math.cos(t), y - gap0 * math.sin(t)
+        x1, y1 = cx + gap1 * math.cos(t), cy + gap1 * math.sin(t)
+        d.line([x0, y0, x1, y1], fill=hex2rgb(c["line"], 140), width=5 * S)
+        d.ellipse([x - sz * S, y - sz * S, x + sz * S, y + sz * S], fill=hex2rgb(col), outline=hex2rgb(c["ring"]), width=5 * S)
+
+    # 中心四角星的光晕
+    glow = Image.new("RGBA", (N, N), hex2rgb(c["glow"], 0))  # 透明部分也用光晕色，模糊时不发灰
+    ImageDraw.Draw(glow).ellipse([cx - 190 * S, cy - 190 * S, cx + 190 * S, cy + 190 * S], fill=hex2rgb(c["glow"], 150))
+    glow = glow.filter(ImageFilter.GaussianBlur(70 * S))
+    img.alpha_composite(glow)
+    img.alpha_composite(art)
+
+    # 中心四角星：主星 + 斜 45° 的小副星，形成"枢"的十字光芒
+    star = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(star)
+    sd.polygon(sparkle(cx, cy, 120 * S, p=3.0, rot=math.pi / 4), fill=hex2rgb(c["star"], 140))
+    sd.polygon(sparkle(cx, cy, 215 * S, p=3.4), fill=hex2rgb(c["star"]))
+    sd.ellipse([cx - 16 * S, cy - 16 * S, cx + 16 * S, cy + 16 * S], fill=(255, 255, 255, 240))
+    img.alpha_composite(star)
+
+    # 主体边缘内描一圈极淡的高光，增加质感
+    edge = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    pad = 100 * S
+    ImageDraw.Draw(edge).rounded_rectangle([pad, pad, N - pad, N - pad], radius=185 * S, outline=(255, 255, 255, 40), width=4 * S)
+    img.alpha_composite(edge)
+
+    out = img.resize((1024, 1024), Image.LANCZOS)
+    path = OUT / f"icon-{name}.png"
+    out.save(path)
+    return out
+
+
+if __name__ == "__main__":
+    names = sys.argv[1:] or list(SCHEMES)
+    imgs = [make(n) for n in names]
+    if len(imgs) > 1:
+        # 对比图：每个方案一列，上面大图，下面 64/32/16 像素的小图（检查小尺寸是否认得出）
+        W = 420
+        sheet = Image.new("RGBA", (W * len(imgs), 560), (236, 236, 240, 255))
+        for i, im in enumerate(imgs):
+            sheet.alpha_composite(im.resize((380, 380), Image.LANCZOS), (i * W + 20, 20))
+            x = i * W + 60
+            for s in (128, 64, 32, 16):
+                sheet.alpha_composite(im.resize((s, s), Image.LANCZOS), (x, 420 + (128 - s) // 2))
+                x += s + 24
+        sheet.save(OUT / "compare.png")
+        print("compare.png")

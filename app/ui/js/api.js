@@ -1,0 +1,21 @@
+// 和 Rust 后端通信。不在 App 里（直接用浏览器打开）时，所有调用都返回空，界面走演示模式。
+const T = window.__TAURI__;
+export const inApp = !!T;
+
+const call = (cmd, args) => (inApp ? T.core.invoke(cmd, args) : Promise.resolve(null));
+
+export const listDevices = () => call("list_devices").then((r) => r ?? []);
+export const setDpi = (key, value) => call("set_dpi", { key, value });
+export const setRate = (key, hz) => call("set_report_rate", { key, hz });
+export const setEffect = (key, effect) => call("set_effect", { key, effect });
+export const listUserThemes = () => call("list_user_themes").then((r) => r ?? []);
+export const openThemesDir = () => call("open_themes_dir");
+export const hostOs = () => call("host_os").then((r) => r ?? (navigator.platform.includes("Mac") ? "Mac" : "Windows"));
+
+/** 主题包里的本地文件 → 可在页面中加载的地址（asset 协议）。 */
+export const fileUrl = (path) => (inApp ? T.core.convertFileSrc(path) : path);
+
+/** 后台定时刷新的结果。 */
+export function onDevices(cb) {
+  if (inApp) T.event.listen("devices", (e) => cb(e.payload));
+}

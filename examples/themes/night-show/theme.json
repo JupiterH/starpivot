@@ -1,0 +1,19 @@
+{
+  "apiVersion": 1,
+  "id": "night-show",
+  "name": "夜场",
+  "author": "Starpivot 示例",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "description": "示例主题：深色 live house 夜场，演示 tokens + CSS + 包内图片",
+  "tokens": {
+    "paper": "#1d1b24",
+    "ink": "#f1ece4",
+    "muted": "#a39fad",
+    "line": "#3a3644",
+    "panel": "#26232f",
+    "accent": "#ff8fbf",
+    "palette": ["#ff8fbf", "#ffd166", "#6fb3ff", "#ff6b6b", "#5fd3b6"],
+    "radius": 10
+  }
+}
