@@ -177,7 +177,7 @@ fn read_slot(
     } else {
         None
     };
-    let rate = d.report_rate().ok().map(|(choices, current)| Rate { current, choices });
+    let rate = d.report_rate().ok().map(|(choices, current)| Rate { current, choices, writable: d.report_rate_writable() });
     if slot.zones.is_none() {
         slot.zones = match d.led_zones() {
             Ok(z) => Some(z),

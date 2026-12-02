@@ -15,6 +15,26 @@
 html, body { margin: 0; height: 100%; }
 body { font: 14px/1.5 var(--font); color: var(--ink); background: var(--paper); -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none; }
 #root { height: 100%; }
+
+/* Windows 自绘标题栏（js/titlebar.js）：透明，背景就是界面本身。--titlebar-h 平时为 0，
+   有自绘标题栏时布局把顶部内容往下让出这一条，背景照样铺到窗口最上面。 */
+:root { --titlebar-h: 0px; }
+body.has-titlebar { --titlebar-h: 32px; }
+.titlebar { position: fixed; top: 0; left: 0; right: 0; z-index: 300; height: var(--titlebar-h); display: flex; }
+.tb-drag { flex: 1; }
+.tb-btn { width: 46px; height: 100%; display: grid; place-items: center; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink);
+  font: 10px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets"; transition: background .1s, color .1s; }
+.tb-btn:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.tb-btn:active { background: color-mix(in srgb, var(--ink) 15%, transparent); }
+.tb-close:hover, .tb-close:active { background: #c42b1c; color: #fff; }
+.titlebar[data-inactive] .tb-btn:not(:hover) { color: var(--muted); }
+
+/* 内容实在放不下时（窗口缩到最小）才出现的滚动条：细、淡，不抢眼 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink) 18%, transparent); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ink) 32%, transparent); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, select { font: inherit; color: inherit; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -35,6 +55,16 @@ input, select { font: inherit; color: inherit; }
 .notice { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: color-mix(in srgb, var(--palette-2) 18%, var(--panel)); font-size: 13px; }
 .tag { display: inline-block; background: var(--ink); color: var(--panel); font-size: 12px; font-weight: 800; padding: 2px 10px; border-radius: calc(var(--radius) / 2); }
 .chip { background: var(--panel); border: 1.5px solid var(--line); padding: 3px 12px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+/* 设备大标题：悬停时名字旁边出现铅笔按钮，点了原地变成输入框 */
+.name-edit { display: inline-grid; place-items: center; width: 1.6em; height: 1.6em; margin-left: .2em; padding: 0; vertical-align: .15em;
+  font-size: max(.45em, 14px); border: 0; border-radius: 8px; background: transparent; color: var(--muted); opacity: 0; transition: opacity .15s, background .15s, color .15s; }
+.name-title:hover .name-edit, .name-edit:focus-visible { opacity: 1; }
+.name-tail { white-space: nowrap; }
+.name-edit:hover { color: var(--ink); background: var(--paper-2); }
+.name-input { font: inherit; letter-spacing: inherit; color: inherit; field-sizing: content; max-width: 100%; margin: 0; padding: 0; border: 0;
+  border-bottom: 2px solid var(--accent); background: transparent; outline: none; }
+.name-input::placeholder { color: var(--muted); opacity: .6; }
+@media (hover: none) { .name-edit { opacity: 1; } }
 .chip[data-state~=low-battery] { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 20%, var(--panel)); }
 
 /* 按钮和输入 */
@@ -60,9 +90,12 @@ input, select { font: inherit; color: inherit; }
 
 /* 电量 */
 .battery { display: grid; gap: 6px; }
-.battery-num { font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; }
-.bolt { font-size: .6em; margin-left: 4px; vertical-align: middle; }
-.battery-bar { height: 10px; border-radius: 99px; background: var(--paper-2); overflow: hidden; }
+/* 数字和充电图标放在一行里按中线对齐（原来 vertical-align 在网格里对不齐，图标偏下） */
+.battery-num { display: flex; align-items: center; gap: .15em; font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; }
+.bolt { font-size: .6em; line-height: 1; }
+/* 电量条外面一圈细边框（隔 1px），空的那段在白底上也看得出电量条有多长 */
+.battery-bar { height: 10px; border-radius: 99px; background: var(--paper-2); overflow: hidden;
+  outline: 1px solid color-mix(in srgb, var(--ink) 45%, transparent); outline-offset: 1px; }
 .battery-fill { height: 100%; border-radius: inherit; background: var(--ok); transition: width .6s cubic-bezier(.2, .8, .2, 1); }
 .battery[data-level=low] .battery-fill { background: var(--warn); }
 .battery[data-level=critical] .battery-fill { background: var(--bad); }
@@ -71,7 +104,7 @@ input, select { font: inherit; color: inherit; }
 .meter i { flex: 1; height: 8px; background: var(--paper-2); border-radius: 1px; }
 .meter i[data-state=on] { background: var(--ink); }
 .meter[data-state~=low-battery] i[data-state=on] { background: var(--bad); }
-.info { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; margin: 0; }
+.info { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px 16px; margin: 0; }
 .info div { display: grid; }
 .info dt { font-size: 12px; color: var(--muted); }
 .info dd { margin: 0; font-weight: 700; }
@@ -81,6 +114,8 @@ input, select { font: inherit; color: inherit; }
 .dev-img img, .dev-img svg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .dev-img img { filter: drop-shadow(0 0 16px var(--glow)) drop-shadow(0 12px 14px color-mix(in srgb, var(--ink) 20%, transparent)); transition: filter .3s; }
 .dev-img.fallback svg { fill: var(--panel); stroke: var(--ink); stroke-width: 2.5; stroke-linejoin: round; filter: drop-shadow(0 0 12px var(--glow)); }
+/* 缩略图（设备列表里的小图）一律不带灯光光晕：线稿和图片看起来一样，开没开灯都一致；灯光只在主设备图上显示 */
+[data-part=device-item] .dev-img :is(img, svg) { filter: none !important; animation: none !important; }
 .dev-img[data-state~=breathe] img { animation: glow-breathe var(--glow-period) ease-in-out infinite; }
 .dev-img[data-state~=cycle] img { animation: glow-cycle var(--glow-period) linear infinite; }
 @keyframes glow-breathe { 50% { filter: drop-shadow(0 0 1px transparent) drop-shadow(0 12px 14px color-mix(in srgb, var(--ink) 20%, transparent)); } }
@@ -125,7 +160,7 @@ input, select { font: inherit; color: inherit; }
 .empty p { margin: 0; line-height: 1.7; }
 
 /* 提示条 */
-.toast { position: fixed; left: 50%; top: 18px; transform: translate(-50%, -20px); opacity: 0; pointer-events: none; z-index: 200;
+.toast { position: fixed; left: 50%; top: calc(18px + var(--titlebar-h)); transform: translate(-50%, -20px); opacity: 0; pointer-events: none; z-index: 200;
   background: var(--ink); color: var(--panel); padding: 8px 16px; border-radius: var(--radius); font-weight: 700; transition: .25s cubic-bezier(.2, .8, .2, 1); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast[data-state=error] { background: var(--bad); color: #fff; }
@@ -134,9 +169,12 @@ input, select { font: inherit; color: inherit; }
 .picker[hidden] { display: none; }
 .picker { position: fixed; right: 16px; bottom: 16px; z-index: 150; }
 .picker-toggle { border: 1.5px solid var(--ink); background: var(--panel); border-radius: var(--radius); padding: 7px 14px; font-weight: 800; box-shadow: var(--shadow); }
-.picker-panel { position: absolute; right: 0; bottom: calc(100% + 10px); width: 380px; max-height: calc(100vh - 90px); overflow-y: auto; display: none; gap: 10px; padding: 16px;
+.picker-panel { position: absolute; right: 0; bottom: calc(100% + 10px); width: min(700px, calc(100vw - 32px)); max-height: calc(100vh - 90px - var(--titlebar-h)); overflow-y: auto;
+  display: none; grid-template-columns: 1fr 1fr; gap: 10px 22px; align-items: start; padding: 16px;
   background: var(--panel); border: 1.5px solid var(--ink); border-radius: calc(var(--radius) + 4px); box-shadow: var(--shadow); }
 .picker.open .picker-panel { display: grid; animation: fade-up .2s; }
+.picker-col { display: grid; gap: 10px; align-content: start; min-width: 0; }
+.picker-col .row { flex-wrap: wrap; }
 .picker-title { font-weight: 900; display: flex; justify-content: space-between; align-items: baseline; margin-top: 4px; }
 .picker-title small { color: var(--muted); font-weight: 500; }
 .picker-theme[data-state~=selected] { border-color: var(--ink); box-shadow: 3px 3px 0 var(--accent); }
@@ -155,6 +193,7 @@ input, select { font: inherit; color: inherit; }
 
 /* 剩余时间 */
 .battery-eta { margin-top: 4px; font-size: 13px; color: var(--ink); }
+.battery-eta[data-state~=pending] { color: var(--muted); }
 
 /* 电量曲线：线条颜色跟随主题（--ink 放电、--accent 充电），预测用虚线 */
 .history { display: grid; gap: 4px; }
@@ -171,3 +210,11 @@ input, select { font: inherit; color: inherit; }
 .dev-3d .dev-3d-canvas:active { cursor: grabbing; }
 .dev-3d > img, .dev-3d > svg { transition: opacity .3s; }
 .dev-3d.ready > img, .dev-3d.ready > svg { opacity: 0; }
+
+/* 窗口比较矮时（最小 640 高）收紧概览页，尽量一屏放下、不出滚动条。放在文件最后，才能盖过前面的同级规则 */
+@media (max-height: 760px) {
+  [data-part=overview] { gap: 10px; }
+  [data-part=overview] .battery-num { font-size: 24px; }
+  [data-part=overview] .info { row-gap: 4px; }
+  .history-svg { height: 40px; }
+}
