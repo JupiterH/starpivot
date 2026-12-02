@@ -26,7 +26,7 @@ export function slider(label, { min, max, step, value, fmt = (v) => v, onInput =
 }
 
 export function battery(d) {
-  if (!d.battery) return h("div.battery", { part: "battery" }, h("div.battery-num", {}, "—"), h("div.battery-sub", {}, "读不到电量"));
+  if (!d.battery) return h("div.battery", { part: "battery", state: "no-battery" }, h("div.battery-num", {}, pctText(d)));
   const p = pct(d);
   const level = isLow(d) ? (p <= 10 ? "critical" : "low") : "ok";
   const age = ageText(d);
@@ -196,8 +196,10 @@ export function meter(d, n = 12) {
 export function info(d) {
   const rows = [["类型", typeText[d.type]], ["品牌", d.brand], ["连接", d.conn],
     d.rate ? ["回报率", d.rate.current + " Hz"] : null, d.dpi ? ["DPI", d.dpi.current] : null,
-    d.source ? ["读数来源", d.source] : null];
-  return h("dl.info", { part: "info" }, rows.filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))));
+    d.source ? ["读数来源", d.source, "wide"] : null];
+  // 空值（例如共用 ID 的设备没有品牌）不显示；读数来源常常很长，单独占一整行、可以折行
+  return h("dl.info", { part: "info" }, rows.filter((r) => r && r[1] !== "" && r[1] != null)
+    .map(([k, v, wide]) => h(wide ? "div.wide" : "div", {}, h("dt", {}, k), h("dd", {}, v))));
 }
 
 // ---------- 灯光 ----------

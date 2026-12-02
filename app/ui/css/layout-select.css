@@ -41,6 +41,9 @@
 .sel-hp .battery-num { font-size: 16px; order: 2; }
 .sel-hp .battery-sub { display: none; }
 .sel-hp .battery-eta { display: none; } /* 电量卡片只留一行；预估时长在详情页概览里 */
+/* 没有电量读数的设备：不要「BATTERY」标签和空电量条，卡片里只写「有线连接」 */
+.sel-hp:has([data-state~=no-battery]) { grid-template-columns: 1fr; justify-items: center; }
+.sel-hp:has([data-state~=no-battery]) > span { display: none; }
 .sel-back { position: relative; z-index: 2; }
 /* 设置面板用满中间那一行的高度，放得下就不出滚动条 */
 .sel-panel { align-self: center; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 0 20px 20px; box-shadow: var(--shadow); }
@@ -48,13 +51,16 @@
 .sel-tabs button { border: 1.5px solid transparent; background: none; color: var(--muted); font-weight: 900; padding: 5px 14px; border-radius: var(--radius); }
 .sel-tabs button[data-state~=selected] { background: var(--ink); color: var(--panel); }
 .sel-roster { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 18px 26px; padding: 10px 28px 22px; }
-.sel-slot { border: 0; background: none; display: grid; justify-items: center; gap: 4px; padding: 0; color: inherit; }
-.sel-diamond { width: 60px; height: 60px; transform: rotate(45deg); border-radius: 10px; background: var(--panel); border: 1.5px solid var(--ink); display: grid; place-items: center; overflow: hidden; transition: .2s; }
+/* align-content: start：没有电量条的那格（有线设备）内容也从顶上排，名字和其他格对齐 */
+.sel-slot { border: 0; background: none; display: grid; justify-items: center; align-content: start; gap: 4px; padding: 0; color: inherit; }
+/* 菱形是转了 45° 的方块：转过去的上下两个角（约 8px）和选中时的粉色投影（约 6px）不占布局空间，
+   用上下外边距把这段留出来，选中的图标才不会贴到下面的名字 */
+.sel-diamond { margin: 10px 0 18px; width: 60px; height: 60px; transform: rotate(45deg); border-radius: 10px; background: var(--panel); border: 1.5px solid var(--ink); display: grid; place-items: center; overflow: hidden; transition: .2s; }
 .sel-diamond-in { width: 120%; height: 120%; transform: rotate(-45deg); padding: 10px; }
 .sel-diamond-in .dev-img { width: 100%; height: 100%; }
 .sel-slot:hover .sel-diamond { transform: rotate(45deg) translate(-3px, -3px); }
 .sel-slot[data-state~=selected] .sel-diamond { box-shadow: 4px 4px 0 var(--accent); }
-.sel-slot-name { font-weight: 900; font-size: 12px; margin-top: 6px; }
+.sel-slot-name { font-weight: 900; font-size: 12px; }
 .sel-slot-pct { font: 800 13px var(--display); }
 .sel-slot[data-state~=low-battery] .sel-slot-pct { color: var(--bad); }
 .sel-slot-bar { width: 52px; height: 5px; border-radius: 3px; background: var(--paper-2); overflow: hidden;

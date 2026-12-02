@@ -397,8 +397,16 @@ function frame(v, type) {
   v.camera.updateProjectionMatrix();
   v.controls.update();
   v.turn0 = v.controls.getAzimuthalAngle(); // 取景后的朝向算作转盘的 0°
-  // 影子不能比取景范围大：太大时近处那一截超出画布，下边缘会切出一条硬边
-  v.shadow.scale.setScalar(rXZ * 1.6);
+  // 不自转的设备（键盘）拖动范围小一点：左右各 25°、上下小幅调整。转得太偏，长条形的键盘会被画布裁掉
+  const fixed = !v.spin;
+  v.controls.minAzimuthAngle = fixed ? v.turn0 - 0.44 : -Infinity;
+  v.controls.maxAzimuthAngle = fixed ? v.turn0 + 0.44 : Infinity;
+  v.controls.minPolarAngle = 0.15;
+  v.controls.maxPolarAngle = fixed ? 0.95 : Math.PI / 2 + 0.25;
+  // 影子：会自转的设备用圆影（转到哪个角度都在身下）；键盘按自己的长宽画扁椭圆影，
+  // 圆影比键盘宽出一大截，俯视时会在键盘上下各露出一片灰，还会被画布边缘切出硬边
+  if (fixed) v.shadow.scale.set(size.x * 1.12, size.z * 1.6, 1); // 平面的局部 y 对应世界的 z
+  else v.shadow.scale.setScalar(rXZ * 1.6);
   v.shadow.position.set(center.x, box.min.y - 0.005, center.z);
   v.glowLight.position.set(center.x, box.min.y + 0.05, center.z);
 }
@@ -468,10 +476,10 @@ function loop(t) {
 /**
  * 把模型转过的角度交给页面（CSS 变量 --dev3d-turn），底座的虚线转盘跟着同步转：
  * 自动旋转、用鼠标拖动都一样，模型不动转盘也不动。
- * 相机绕竖直轴转 +θ，看起来是地面转了 -θ；放倒在地面上的 CSS 圆环 rotate(+θ) 正好是这个方向。
+ * 方向：相机方位角增加 θ 时，转盘用 rotate(-θ)。用 rotate(+θ) 时实际看到转盘和模型反着转（2026-12-03 实机反馈）。
  */
 function publishTurn(v) {
-  const deg = THREE.MathUtils.radToDeg(v.controls.getAzimuthalAngle() - v.turn0);
+  const deg = -THREE.MathUtils.radToDeg(v.controls.getAzimuthalAngle() - v.turn0);
   document.documentElement.style.setProperty("--dev3d-turn", `${deg.toFixed(2)}deg`);
 }
 

@@ -59,7 +59,7 @@ function home(root, ctx) {
         h("div.sel-diamond", {}, h("div.sel-diamond-in", {}, deviceImage(x))),
         h("span.sel-slot-name", {}, x.label),
         h("span.sel-slot-pct", {}, pctText(x), x.battery?.charging ? " ⚡" : ""),
-        h("span.sel-slot-bar", {}, h("i", { style: { width: pct(x) + "%" } })))))));
+        x.battery ? h("span.sel-slot-bar", {}, h("i", { style: { width: pct(x) + "%" } })) : null)))));
 }
 
 /** 详情页：一台设备的电量、设置和自定义。 */

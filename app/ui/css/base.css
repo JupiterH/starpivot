@@ -93,6 +93,7 @@ input, select { font: inherit; color: inherit; }
 /* 数字和充电图标放在一行里按中线对齐（原来 vertical-align 在网格里对不齐，图标偏下） */
 .battery-num { display: flex; align-items: center; gap: .15em; font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; }
 .bolt { font-size: .6em; line-height: 1; }
+.battery[data-state~=no-battery] .battery-num { font-size: 22px; }
 /* 电量条外面一圈细边框（隔 1px），空的那段在白底上也看得出电量条有多长 */
 .battery-bar { height: 10px; border-radius: 99px; background: var(--paper-2); overflow: hidden;
   outline: 1px solid color-mix(in srgb, var(--ink) 45%, transparent); outline-offset: 1px; }
@@ -105,9 +106,12 @@ input, select { font: inherit; color: inherit; }
 .meter i[data-state=on] { background: var(--ink); }
 .meter[data-state~=low-battery] i[data-state=on] { background: var(--bad); }
 .info { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px 16px; margin: 0; }
-.info div { display: grid; }
+.info div { display: grid; min-width: 0; }
 .info dt { font-size: 12px; color: var(--muted); }
-.info dd { margin: 0; font-weight: 700; }
+/* 长的值（型号、来源说明）在格子里折行，不撑出面板 */
+.info dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.info div.wide { grid-column: 1 / -1; }
+.info div.wide dd { font-weight: 500; font-size: 13px; line-height: 1.5; color: var(--muted); }
 
 /* 设备图 */
 .dev-img { position: relative; }
