@@ -1,7 +1,7 @@
-/* 示例主题「夜间」：只用公开接口（变量 + data-part / data-state / data-layout）。 */
+/* 示例主题「夜间」：只用公开接口（变量 + data-part / data-state）。 */
 [data-part=backdrop] { background: var(--paper); }
 [data-part=backdrop]::after { content: ""; position: absolute; left: 20%; top: -10%; width: 60%; aspect-ratio: 1; background: url(assets/spot.svg) center / contain no-repeat; pointer-events: none; }
-[data-part=panel], [data-part=vn-dialog], [data-part=setlist-profile], [data-part=card] { border-color: var(--line); box-shadow: 0 0 0 1px var(--line), 0 14px 40px rgba(0, 0, 0, .45); }
-[data-part=tab][data-state~=selected], [data-part=choice][data-state~=selected], [data-part=option][data-state~=selected] { background: var(--accent); border-color: var(--accent); color: #1d1b24; }
+[data-part=panel], [data-part=card] { border-color: var(--line); box-shadow: 0 0 0 1px var(--line), 0 14px 40px rgba(0, 0, 0, .45); }
+[data-part=tab][data-state~=selected], [data-part=option][data-state~=selected] { background: var(--accent); border-color: var(--accent); color: #1d1b24; }
 [data-part=device-item][data-state~=selected] { box-shadow: 0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 40%, transparent); }
 [data-part=device-image] img { filter: drop-shadow(0 0 22px var(--glow)) drop-shadow(0 0 30px color-mix(in srgb, var(--accent) 25%, transparent)); }

@@ -1,4 +1,4 @@
-// 三种布局共用的控件。结构和交互在这里，外观由布局 CSS + 主题决定。
+// 界面控件。结构和交互在这里，外观由布局 CSS + 主题决定。
 import { h, put, toast } from "./dom.js";
 import { pct, pctText, typeText, isLow, ageText, etaText } from "./model.js";
 import { NJ98 } from "./keyboards/nj98.js";
@@ -345,6 +345,18 @@ export function keys(d, ctx) {
       h("b", {}, btn), h("span", {}, bindText(B[btn])), h("span.chev", {}, "›"))));
 }
 
+// ---------- 自定义 ----------
+/** 只影响这一台设备的个性化：显示名称、图片、3D 模型。 */
+function custom(d, ctx) {
+  return h("div.stack", { part: "personalize" },
+    h("div.field", {}, h("span.field-label", {}, "名称"),
+      h("p.muted", {}, d.label !== d.name ? `设备原名：${d.name}` : "改个好认的名字，托盘和提醒里也会用它。"), nameControls(d, ctx)),
+    h("div.field", {}, h("span.field-label", {}, "图片"),
+      h("p.muted", {}, "PNG、JPEG、GIF、WebP，最多 8 MB。设备展示设为「图片」时用它。"), imageControls(d, ctx)),
+    h("div.field", {}, h("span.field-label", {}, "3D 模型"),
+      h("p.muted", {}, ".glb 格式，最多 50 MB。设备展示设为「3D」时用它。"), modelControls(d, ctx)));
+}
+
 // ---------- 分区 ----------
 export function sections(d) {
   return [
@@ -353,6 +365,7 @@ export function sections(d) {
     d.dpi || d.rate ? ["perf", "性能"] : null,
     d.type === "pad" && d.rumble ? ["pad", "震动与摇杆"] : null,
     d.buttons?.length ? ["keys", "按键"] : null,
+    ["custom", "自定义"],
   ].filter(Boolean);
 }
 
@@ -362,7 +375,7 @@ export function sectionBody(d, sec, ctx) {
     case "perf": return performance(d, ctx);
     case "pad": return pad(d, ctx);
     case "keys": return keys(d, ctx);
-    default: return h("div.stack", { part: "overview" }, battery(d), historyChart(d, ctx), info(d), d.note ? h("p.notice", { part: "notice" }, d.note) : null,
-      h("div.field", { part: "personalize" }, h("span.field-label", {}, "名字、图片和 3D 模型"), nameControls(d, ctx), imageControls(d, ctx), modelControls(d, ctx)));
+    case "custom": return custom(d, ctx);
+    default: return h("div.stack", { part: "overview" }, battery(d), historyChart(d, ctx), info(d), d.note ? h("p.notice", { part: "notice" }, d.note) : null);
   }
 }
