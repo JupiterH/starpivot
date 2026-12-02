@@ -20,7 +20,8 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 - **申请支持新设备**：一键复制没识别的设备信息（厂商 ID、产品 ID、产品名、用途页，不含序列号和路径），贴到 issue 里即可。
 - **罗技设备**（HID++ 2.0，Unifying / Bolt / LIGHTSPEED 接收器、蓝牙、USB、G 系列耳机）：电量、DPI、回报率、灯光（常亮 / 呼吸 / 彩虹循环）。设备睡着时保留上次读数并显示为灰色。
 - **更多品牌**：索尼 DualSense / DUALSHOCK 4 手柄电量；macOS 上系统能读到电量的蓝牙设备；以及用 JSON 数据描述的设备（内置 13 份、88 个型号，用户也可以自己加），见 [docs/DEVICES.md](docs/DEVICES.md)。
-- **外观 = 布局 × 主题**：三种布局（消息框、展台、列表）任意搭配主题；第三方主题只用 JSON + CSS + 图片，不能带脚本。见 [docs/THEMES.md](docs/THEMES.md)。
+- **主界面 + 详情页**：主界面（展台）列出所有设备和电量，点设备进入它的详情页，调灯光、DPI、按键，在「自定义」里改名、换图片和 3D 模型。
+- **主题可以自定义**：在主界面「🎨 外观」里切换主题；自己做的主题只用 JSON + CSS + 图片，不能带脚本。见 [docs/THEMES.md](docs/THEMES.md)。
 - **单键改色编辑器**：按键位数据画出键盘，点击或拖动给单个键上色（目前在演示模式里，用 Keydous NJ98 的键位）。
 
 ## 当前状态

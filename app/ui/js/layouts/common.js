@@ -13,9 +13,6 @@ export function emptyState(ctx) {
       h("button.btn.small", { part: "button", onclick: ctx.copyUnrecognized }, "复制设备信息，申请支持")) : null);
 }
 
-/** 设备代表色：按设备在列表里的顺序取主题配色。 */
-export const colorOf = (ctx, d) => ctx.palette[ctx.devices.indexOf(d) % ctx.palette.length];
-
 export function tabs(ctx, d, cls = "tabs") {
   return h(`nav.${cls}`, { part: "tabs", role: "tablist" }, ctx.sections(d).map(([k, label]) =>
     h("button", { part: "tab", role: "tab", "aria-selected": ctx.section === k, state: ctx.section === k ? "selected" : null,
