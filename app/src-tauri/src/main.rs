@@ -399,17 +399,17 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &refresh_item, &quit])?;
 
-            // 托盘用单色模板图标（icons/icon-tray-template.png，编译时嵌进去），
-            // 不再用默认窗口图标的彩色 dawn 图；macOS 上设为 template，系统按深浅菜单栏自动上色。
-            let tray_icon = tauri::image::Image::from_bytes(include_bytes!(
-                "../icons/icon-tray-template.png"
-            ))
-            .expect("托盘模板图标加载失败");
-            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID).icon(tray_icon);
+            // macOS 菜单栏用单色模板图标（icons/icon-tray-template.png，编译时嵌进去），
+            // 系统按深浅菜单栏自动上色。
+            // Windows / Linux 不认模板图标，纯黑图标在 Windows 11 默认的深色任务栏上几乎看不见，
+            // 所以继续用彩色的应用图标。以后要单色，就按系统深浅色主题换白 / 黑两个版本。
             #[cfg(target_os = "macos")]
-            {
-                tray_builder = tray_builder.icon_as_template(true);
-            }
+            let tray_builder = TrayIconBuilder::with_id(TRAY_ID).icon_templated(
+                tauri::image::Image::from_bytes(include_bytes!("../icons/icon-tray-template.png"))
+                    .expect("托盘模板图标加载失败"),
+            );
+            #[cfg(not(target_os = "macos"))]
+            let tray_builder = TrayIconBuilder::with_id(TRAY_ID).icon(app.default_window_icon().unwrap().clone());
             tray_builder
                 .tooltip("星枢")
                 .menu(&menu)
