@@ -14,10 +14,10 @@ use periph::alerts::LowBattery;
 use periph::history::Point;
 use periph::{DeviceInfo, Hub, Setting};
 use serde::{Deserialize, Serialize};
-use tauri_plugin_notification::NotificationExt;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 const TRAY_ID: &str = "main-tray";
 /// 后台刷新电量的间隔。
@@ -187,7 +187,13 @@ fn get_settings(app: AppHandle) -> Settings {
 
 /// 给设备改名；name 为空或 null 表示恢复设备自己的名字。改完马上更新菜单栏。
 #[tauri::command]
-fn set_device_name(app: AppHandle, names: State<'_, Names>, hub: State<'_, HubState>, key: String, name: Option<String>) -> Result<(), String> {
+fn set_device_name(
+    app: AppHandle,
+    names: State<'_, Names>,
+    hub: State<'_, HubState>,
+    key: String,
+    name: Option<String>,
+) -> Result<(), String> {
     let name = name.map(|n| n.trim().chars().take(40).collect::<String>()).filter(|n| !n.is_empty());
     let mut s = load_settings(&app);
     match &name {
@@ -329,7 +335,13 @@ fn ui_log(msg: String) {
 
 #[tauri::command]
 fn host_os() -> &'static str {
-    if cfg!(target_os = "macos") { "Mac" } else if cfg!(target_os = "windows") { "Windows" } else { "Linux" }
+    if cfg!(target_os = "macos") {
+        "Mac"
+    } else if cfg!(target_os = "windows") {
+        "Windows"
+    } else {
+        "Linux"
+    }
 }
 
 fn toggle_window(app: &AppHandle) {
@@ -405,11 +417,14 @@ fn main() {
             // 所以继续用彩色的应用图标。以后要单色，就按系统深浅色主题换白 / 黑两个版本。
             #[cfg(target_os = "macos")]
             let tray_builder = TrayIconBuilder::with_id(TRAY_ID).icon_templated(
-                tauri::image::Image::from_bytes(include_bytes!("../icons/icon-tray-template.png"))
-                    .expect("托盘模板图标加载失败"),
+                tauri::image::Image::from_bytes(include_bytes!("../icons/icon-tray-template.png")).expect("托盘模板图标加载失败"),
             );
+            // 拿不到默认图标也照常启动（托盘用系统默认的空图标），不要因此整个程序起不来
             #[cfg(not(target_os = "macos"))]
-            let tray_builder = TrayIconBuilder::with_id(TRAY_ID).icon(app.default_window_icon().unwrap().clone());
+            let tray_builder = match app.default_window_icon() {
+                Some(icon) => TrayIconBuilder::with_id(TRAY_ID).icon(icon.clone()),
+                None => TrayIconBuilder::with_id(TRAY_ID),
+            };
             tray_builder
                 .tooltip("星枢")
                 .menu(&menu)

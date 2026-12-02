@@ -34,7 +34,10 @@ const relabel = () => { S.devices = withLabels(S.devices); };
 async function refresh() {
   if (demoOn()) S.devices = withLabels(demoDevices(S.host));
   else {
-    try { S.devices = withLabels((await api.listDevices()).map((r) => fromBackend(r, S.host))); }
+    try {
+      S.devices = withLabels((await api.listDevices()).map((r) => fromBackend(r, S.host)));
+      await loadProblems();
+    }
     catch (e) { toast(`读取设备失败：${e}`, true); }
   }
   render();
@@ -52,7 +55,12 @@ let pending = null;
 function onBackend(raw) {
   if (demoOn()) return;
   pending = raw;
-  flushPending();
+  loadProblems().then(flushPending);
+}
+
+/** 设备数据文件的问题和这一轮的读写错误（每次读完设备后更新）。 */
+async function loadProblems() {
+  S.deviceProblems = await api.deviceDataProblems().catch(() => S.deviceProblems);
 }
 function flushPending() {
   if (!pending || busy()) return;
@@ -275,7 +283,6 @@ window.addEventListener("keydown", (e) => {
 (async () => {
   window.__uiLog?.("main start");
   S.host = await api.hostOs();
-  S.deviceProblems = await api.deviceDataProblems().catch(() => []);
   S.settings = await api.getSettings().catch(() => S.settings);
   await loadImages();
   await reloadThemes();

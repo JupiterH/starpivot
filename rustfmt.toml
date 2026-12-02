@@ -1,0 +1,3 @@
+# 和项目原有写法最接近的格式（行宽 130），改动最少。CI 用 cargo fmt --check 检查。
+max_width = 130
+use_small_heuristics = "Max"

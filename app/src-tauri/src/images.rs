@@ -107,7 +107,7 @@ impl Store {
         }
         let ext = self.kind.sniff(bytes)?;
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        let name = format!("{}-{}.{ext}", periph::model::short_hash(key), periph::model::now());
+        let name = format!("{}-{}.{ext}", periph::model::short_hash(key), unique_stamp());
         std::fs::write(self.dir.join(&name), bytes).map_err(|e| e.to_string())?;
         let mut index = self.index();
         if let Some(old) = index.insert(key.to_string(), name.clone()) {
@@ -126,6 +126,15 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// 文件名里的时间戳：毫秒加一个进程内递增的序号。
+/// 只用秒的话，同一秒内给同一台设备换两次，新旧文件同名，新文件会被当成旧文件删掉。
+fn unique_stamp() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    format!("{ms}-{}", SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
 /// 只删索引里记录的、就在这个文件夹里的文件（文件名不能带路径）。
@@ -176,15 +185,19 @@ mod tests {
         let first = s.set("logitech:1234ABCD", PNG).unwrap();
         assert!(Path::new(&first).is_file());
         assert_eq!(s.all().get("logitech:1234ABCD"), Some(&first));
-        // 换图：旧文件删掉（文件名带秒级时间戳，等一秒保证新旧不同名）
-        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // 紧接着换图（不等待，同一毫秒内也不能同名）：新文件在、旧文件删掉、索引指向新文件
         let second = s.set("logitech:1234ABCD", &[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
-        assert!(second.ends_with(".jpg") && !Path::new(&first).exists());
+        assert!(second.ends_with(".jpg") && Path::new(&second).is_file() && !Path::new(&first).exists());
+        assert_eq!(s.all().get("logitech:1234ABCD"), Some(&second));
+        // 同一格式连续换两次也一样
+        let third = s.set("logitech:1234ABCD", &[0xFF, 0xD8, 0xFF, 0xE1]).unwrap();
+        assert!(Path::new(&third).is_file() && !Path::new(&second).exists());
+        assert_eq!(s.all().get("logitech:1234ABCD"), Some(&third));
         // 不是图片、key 不对都拒绝
         assert!(s.set("logitech:1234ABCD", b"hello").is_err());
         assert!(s.set("bad key", PNG).is_err());
         s.clear("logitech:1234ABCD").unwrap();
-        assert!(s.all().is_empty() && !Path::new(&second).exists());
+        assert!(s.all().is_empty() && !Path::new(&third).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
