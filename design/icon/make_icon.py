@@ -6,7 +6,9 @@
 用法：python3 make_icon.py [方案]   方案为 night / dawn / paper，不写则全部生成并拼对比图。
 
 生成的 icon-*.png 就是设计稿；app/src-tauri/icons/icon.png 用的是 dawn 方案（512px），
-改完配色后在 app/src-tauri 下跑一次 `cargo tauri icon`，刷新 icon.icns 和各尺寸 PNG/ICO。
+改完配色后刷新 icon.icns 和各尺寸 PNG/ICO：在 app 目录下 `npm install` 后运行
+`npx tauri icon ../design/icon/icon-dawn.png -o <临时目录>`（用 1024px 的源图），再把需要的文件拷进
+app/src-tauri/icons/；它还会生成 android/、ios/ 两个文件夹，本项目用不到，不要拷。
 """
 import math
 import sys
