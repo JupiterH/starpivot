@@ -8,11 +8,11 @@
 - 主题不能拿到设备控制权：本程序能改键、改灯、读设备，主题里**不允许 JS**。
 - 程序升级后，旧主题尽量不坏：只承诺下面列出的「公开接口」，其余内部类名随时可能改。
 
-## 外观 = 布局 × 主题
+## 界面结构和主题
 
-- **布局**决定页面结构，由程序内置：`vn`（消息框）、`select`（展台）、`setlist`（列表）。布局 id 是主题 CSS 依赖的接口，界面上的名称以后可能再改，id 不变。
-- **主题**决定配色和装饰，任何布局都能搭配任何主题。主题 CSS 可以用 `body[data-layout=…]` 针对某种布局单独设计。
-- 用户在右下角「🎨 外观」里分别选择，选择会被记住。
+- **布局**只有一种「展台」（id `select`），由程序内置，不提供切换。`body[data-layout]` 固定是 `select`，留着是为了已有主题能继续用。原来的「消息框」（`vn`）和「列表」（`setlist`）已在 2026-12 去掉。
+- **界面分两级**，用 `body[data-view]` 区分：`home` 是主界面（中间展示一台设备，底部列出所有设备和电量），`device` 是设备详情页（左边展示设备，右边是设置面板，分区里有「自定义」）。
+- **主题**决定配色和装饰。用户在主界面右下角「🎨 外观」里选择（详情页不显示这个入口），选择会被记住。
 
 ## 主题包结构
 
@@ -86,22 +86,24 @@ my-theme/
 | `--radius` | `tokens.radius` | 基础圆角（px） |
 | `--paper-2`、`--soft`、`--shadow` | 自动派生 | 稍深的底色、柔和底色、阴影 |
 | `--ok` / `--warn` / `--bad` | 自动派生 | 电量正常 / 偏低 / 很低的颜色（默认 ink / palette-2 / palette-4） |
-| `--device-color` | 程序设置 | 当前设备的代表色（列表布局里） |
+| `--device-color` | 已不再设置 | 原来由列表布局设置；用到的话请写回退值，如 `var(--device-color, var(--accent))` |
 | `--glow` | 程序设置 | 设备图上的灯光颜色（`[data-part=device-image]` 上） |
 
 ### 结构钩子
 
-主题 CSS 只应该用 `data-part`、`data-state`、`body[data-layout]`、`body[data-theme]` 选择元素，不要用内部类名。
+主题 CSS 只应该用 `data-part`、`data-state`、`body[data-view]`、`body[data-layout]`、`body[data-theme]` 选择元素，不要用内部类名。
 
-**页面**：`app`（每种布局的根）、`backdrop`（背景层，放装饰用）、`header`、`logo`、`empty`（没有设备）、`toast`、`theme-picker`
+**页面**：`app`（页面的根）、`backdrop`（背景层，放装饰用）、`header`、`logo`、`empty`（没有设备）、`toast`、`theme-picker`
 
-**设备**：`device-list`、`device-item`、`device-image`（内含 `img`，或没有图时的 `svg`）、`battery`、`meter`（电平表式电量）、`info`、`card`（小卡片）、`photo-frame`、`tape`
+**设备**：`device-list`、`device-item`、`device-image`（内含 `img`，或没有图时的 `svg`）、`battery`、`meter`（电平表式电量）、`info`、`card`（小卡片）
 
 **设置**：`panel`（设置区域）、`tabs`、`tab`、`segmented`、`option`、`button`、`slider`、`swatches`、`notice`、`overview`、`lighting`、`performance`、`gamepad`、`bindings`、`bind-row`、`bind-editor`、`keyboard`、`key`、`knob`
 
-**装饰件**：`chip`、`tag`、`stamp`、`ticket`
+**装饰件**：`chip`、`tag`
 
-**布局专属**：`vn-dialog`、`vn-name`、`choice`（消息框）；`select-stage`（展台）；`setlist-profile`（列表）
+**展台**：`select-stage`（设备展示区）；详情页的「自定义」分区是 `personalize`
+
+**已去掉**（随消息框、列表布局一起，2026-12）：`vn-dialog`、`vn-name`、`choice`、`setlist-profile`、`photo-frame`、`tape`、`stamp`、`ticket`
 
 **状态**（`data-state` 可能有多个值，用 `~=` 匹配）：`selected`、`low-battery`、`critical`、`charging`、`lit`、`custom`；设备图上还有灯效名 `static` / `breathe` / `cycle` / `custom`；提示条出错时是 `error`。
 

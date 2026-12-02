@@ -1,14 +1,6 @@
-// 「外观」面板：选布局、选主题、演示模式、主题文件夹。
+// 「外观」面板（只在主界面显示）：选主题、设备展示方式、低电量提醒、演示模式、主题文件夹。
 import { h, put } from "./dom.js";
 import { seg } from "./widgets.js";
-
-/** 布局示意小图：几个色块表示布局结构。 */
-const SKETCH = {
-  vn: [["0", "0", "14%", "100%", "ink"], ["22%", "12%", "36%", "46%", "soft"], ["62%", "6%", "34%", "56%", "card"], ["18%", "68%", "78%", "28%", "card"]],
-  select: [["6%", "14%", "54%", "62%", "soft"], ["64%", "10%", "32%", "70%", "card"], ["20%", "82%", "8%", "12%", "card"], ["32%", "82%", "8%", "12%", "accent"], ["44%", "82%", "8%", "12%", "card"]],
-  setlist: [["4%", "6%", "92%", "4%", "ink"], ["4%", "22%", "30%", "14%", "accent"], ["4%", "40%", "30%", "14%", "card"], ["4%", "58%", "30%", "14%", "card"], ["40%", "22%", "56%", "72%", "card"]],
-};
-const sketch = (id) => h("div.tp-sketch", {}, (SKETCH[id] ?? []).map(([l, t, w, hh, k]) => h("i", { "data-k": k, style: { left: l, top: t, width: w, height: hh } })));
 
 let wrap;
 export function drawPicker(o) {
@@ -22,11 +14,9 @@ export function drawPicker(o) {
     document.body.append(wrap);
     document.addEventListener("pointerdown", (e) => { if (!wrap.contains(e.target)) wrap.classList.remove("open"); });
   }
+  wrap.hidden = !o.visible;
+  if (!o.visible) wrap.classList.remove("open");
   put(wrap.querySelector(".picker-panel"),
-    h("div.picker-title", {}, "布局"),
-    h("div.picker-layouts", {}, Object.entries(o.layouts).map(([id, L]) =>
-      h("button.picker-layout", { "aria-pressed": id === o.layout, state: id === o.layout ? "selected" : null, onclick: () => o.onLayout(id) },
-        sketch(id), h("b", {}, L.name), h("small", {}, L.desc)))),
     h("div.picker-title", {}, "主题", h("small", {}, `${o.themes.length} 个`)),
     h("div.picker-themes", {}, o.themes.map((t) =>
       h("button.picker-theme", { "aria-pressed": t.id === o.theme, state: t.id === o.theme ? "selected" : null, onclick: () => o.onTheme(t.id) },

@@ -1,9 +1,8 @@
-// 本地偏好：布局、主题、演示模式、灯光设置。存在 localStorage。
+// 本地偏好：主题、演示模式、灯光设置。存在 localStorage。
 // 设备改名存在后端的 settings.json（菜单栏和通知也要用）；names 只在浏览器预览时用。
 const KEY = "periph.prefs.v1";
 
 const defaults = {
-  layout: "setlist",
   theme: "band",
   demo: false,
   display: "3d",      // 主设备图："3d" 或 "image"

@@ -1,4 +1,4 @@
-// 星枢前端入口：状态、设备刷新、写设备、渲染布局。
+// 星枢前端入口：状态、设备刷新、写设备、渲染界面（主界面 / 设备详情页）。
 import { debounce, toast } from "./dom.js";
 import * as api from "./api.js";
 import * as store from "./store.js";
@@ -8,18 +8,13 @@ import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
 import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
 import { drawPicker } from "./picker.js";
-import * as vn from "./layouts/vn.js";
 import * as select from "./layouts/select.js";
-import * as setlist from "./layouts/setlist.js";
 
-// 布局 id（vn / select / setlist）是主题 CSS 依赖的公开接口，不改；界面上只显示 name。
-const LAYOUTS = {
-  vn: { name: "消息框", desc: "底部消息框报告状态，选项打开设置", render: vn.render },
-  select: { name: "展台", desc: "中间展示设备，右侧设置面板", render: select.render },
-  setlist: { name: "列表", desc: "编号列出设备，右侧显示详情", render: setlist.render },
-};
+// 只有「展台」一种布局，不提供切换。body[data-layout=select] 仍然写上，主题 CSS 依赖它；
+// body[data-view] 是 home（主界面）或 device（详情页）。
+const LAYOUT = "select";
 
-const S = { devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
+const S = { view: "home", devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
   settings: { low_battery_alert: 20, names: {} }, images: {}, models: {} };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
@@ -233,25 +228,29 @@ const currentTheme = () => S.themes.find((t) => t.id === store.get("theme")) ?? 
 function go(patch) { Object.assign(S, patch); render(); if (pending) setTimeout(flushPending, 0); }
 
 function render() {
-  const layout = LAYOUTS[store.get("layout")] ? store.get("layout") : "setlist";
-  document.body.dataset.layout = layout;
+  // 详情页的设备不在了（断开超过保留时间），回到主界面
+  if (S.view === "device" && !selected()) Object.assign(S, { view: "home", editing: null });
+  document.body.dataset.layout = LAYOUT;
+  document.body.dataset.view = S.view;
   const ctx = {
-    devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
+    view: S.view, devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
     go, refresh, imageEl: null, loadHistory, pickImage, clearImage, pickModel, clearModel, renameDevice, copyUnrecognized: api.inApp ? copyUnrecognized : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
+    open: (d) => { go({ view: "device", selKey: d.key, section: "overview", editing: null }); window.scrollTo(0, 0); },
+    back: () => go({ view: "home", editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
   };
   ctx.body = (d) => W.sectionBody(d, ctx.sections(d).some(([k]) => k === S.section) ? S.section : "overview", ctx);
-  const scroll = root.querySelector("[data-part=panel], .set-body")?.scrollTop;
+  const scroll = root.querySelector("[data-part=panel]")?.scrollTop;
   root.replaceChildren();
-  LAYOUTS[layout].render(root, ctx);
-  if (scroll) { const p = root.querySelector("[data-part=panel], .set-body"); if (p) p.scrollTop = scroll; }
+  select.render(root, ctx);
+  if (scroll) { const p = root.querySelector("[data-part=panel]"); if (p) p.scrollTop = scroll; }
+  // 外观（主题等全局设置）只在主界面出现
   drawPicker({
-    layouts: LAYOUTS, layout, themes: S.themes, theme: currentTheme()?.id, errors: S.themeErrors, deviceProblems: S.deviceProblems,
+    visible: S.view === "home", themes: S.themes, theme: currentTheme()?.id, errors: S.themeErrors, deviceProblems: S.deviceProblems,
     demo: demoOn(), inApp: api.inApp,
-    onLayout: (id) => { store.set("layout", id); render(); },
     onTheme: (id) => { store.set("theme", id); applyTheme(currentTheme()); render(); },
     onDemo: (on) => { store.set("demo", on); refresh(); },
     display: store.get("display"), autoRotate: store.get("autoRotate"),
@@ -273,10 +272,10 @@ async function reloadThemes() {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
   if (e.key === "Escape") {
     if (S.editing) go({ editing: null });
-    else if (S.section !== "overview") go({ section: "overview" });
+    else if (S.view === "device") go({ view: "home" });
   }
 });
 
@@ -288,7 +287,7 @@ window.addEventListener("keydown", (e) => {
   await reloadThemes();
   api.onDevices(onBackend);
   await refresh();
-  window.__uiLog?.(`启动完成：${S.devices.length} 个设备，布局 ${document.body.dataset.layout}，主题 ${document.body.dataset.theme}（共 ${S.themes.length} 个${S.themeErrors.length ? `，${S.themeErrors.length} 个加载失败` : ''}）`);
+  window.__uiLog?.(`启动完成：${S.devices.length} 个设备，主题 ${document.body.dataset.theme}（共 ${S.themes.length} 个${S.themeErrors.length ? `，${S.themeErrors.length} 个加载失败` : ''}）`);
 })().catch((e) => {
   // 启动失败时把原因显示出来，不留一片空白
   root.innerHTML = "";
