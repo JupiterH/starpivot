@@ -1,6 +1,6 @@
 // 界面控件。结构和交互在这里，外观由布局 CSS + 主题决定。
 import { h, put, toast } from "./dom.js";
-import { pct, pctText, typeText, isLow, ageText, etaText } from "./model.js";
+import { pct, pctText, typeText, isLow, ageText, etaText, etaPendingText } from "./model.js";
 import { NJ98 } from "./keyboards/nj98.js";
 import { hasCustomImage, hasCustomModel } from "./images.js";
 
@@ -38,7 +38,9 @@ export function battery(d) {
     h("div.battery-num", {}, pctText(d), d.battery.charging ? h("span.bolt", {}, "⚡") : null),
     h("div.battery-bar", {}, h("div.battery-fill", { style: { width: p + "%" } })),
     h("div.battery-sub", {}, sub.filter(Boolean).join(" · ")),
-    etaText(d) ? h("div.battery-eta", { part: "eta" }, etaText(d)) : null);
+    etaText(d) ? h("div.battery-eta", { part: "eta" }, etaText(d))
+      : etaPendingText(d) ? h("div.battery-eta", { part: "eta", state: "pending", title: etaPendingText(d).join("") },
+        etaPendingText(d)[0], h("span.eta-more", {}, etaPendingText(d)[1])) : null);
 }
 
 // ---------- 设备图片 ----------
@@ -308,11 +310,12 @@ export function performance(d, ctx) {
         : [slider("拖动调节", { min: D.min, max: Math.min(D.max, 12800), step: D.step ?? 50, value: D.current, onInput: (v) => (val.textContent = v), onCommit: commit }),
            h("div.row.wrap", {}, presets.map((p) => h("button.btn.small", { part: "button", state: p === D.current ? "selected" : null, onclick: () => commit(p) }, p)))]));
   }
-  if (d.rate) {
+  // 回报率只在能改时给选项（罗技鼠标在板载配置模式下由鼠标里存的配置决定，写了会被拒绝）；当前值在「概览」里
+  if (d.rate?.writable) {
     box.append(h("div.field", {}, h("span.field-label", {}, "回报率"),
       seg(d.rate.choices.map((v) => [v, v + " Hz"]), d.rate.current, (v) => { d.rate.current = v; ctx.setRate(d, v); })));
   }
-  if (!d.dpi && !d.rate) box.append(h("p.muted", {}, "这个设备不支持调 DPI 和回报率。"));
+  if (!d.dpi && !d.rate?.writable) box.append(h("p.muted", {}, "这个设备不支持调 DPI 和回报率。"));
   return box;
 }
 
@@ -406,7 +409,7 @@ export function sections(d) {
   return [
     ["overview", "概览"],
     d.lighting ? ["lighting", "灯光"] : null,
-    d.dpi || d.rate ? ["perf", "性能"] : null,
+    d.dpi || d.rate?.writable ? ["perf", "性能"] : null,
     d.type === "pad" && d.rumble ? ["pad", "震动与摇杆"] : null,
     d.buttons?.length ? ["keys", "按键"] : null,
     ["custom", "自定义"],

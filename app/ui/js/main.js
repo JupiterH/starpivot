@@ -99,7 +99,8 @@ const actions = {
   },
   setRate(d, hz) {
     if (d.demo) return toast(`回报率 → ${hz} Hz（演示）`);
-    api.setRate(d.key, hz).then(() => toast(`回报率已设为 ${hz} Hz`)).catch((e) => toast(`回报率设置失败：${e}`, true));
+    // 失败时重读一次设备，界面不再停在没生效的选项上
+    api.setRate(d.key, hz).then(() => toast(`回报率已设为 ${hz} Hz`)).catch((e) => { toast(`回报率设置失败：${e}`, true); refresh(); });
   },
 };
 

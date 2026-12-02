@@ -44,6 +44,12 @@ pub enum Presence {
     Other(u8),
 }
 pub const FEATURE_REPORT_RATE: u16 = 0x8060;
+/// 板载配置文件。设备处在「板载模式」时，回报率等设置由存在鼠标里的配置文件决定，
+/// 主机写回报率会被拒绝（G Pro Wireless 实测回 0x02）。Solaar 写之前会先切到主机模式；
+/// 星枢不替用户切模式（会让鼠标里存的配置失效），只把回报率标成不能改。
+pub const FEATURE_ONBOARD_PROFILES: u16 = 0x8100;
+/// 0x8100 的模式：1 = 板载（配置文件说了算），2 = 主机（软件说了算）。
+pub const ONBOARD_MODE_ONBOARD: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -246,6 +252,21 @@ impl<'t, T: Transport> Device<'t, T> {
         let list = (0..8).rev().filter(|i| flags & (1 << i) != 0).map(|i| 1000 / (i as u16 + 1)).collect();
         let ms = self.request_min(fi, 1, &[0], 1)?[0].max(1);
         Ok((list, 1000 / ms as u16))
+    }
+
+    /// 板载配置文件的当前模式（0x8100 函数 2）。设备没有这个功能时返回 None。
+    pub fn onboard_mode(&mut self) -> Result<Option<u8>> {
+        let fi = match self.feature(FEATURE_ONBOARD_PROFILES) {
+            Ok(fi) => fi,
+            Err(Error::Unsupported(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(Some(self.request_min(fi, 2, &[], 1)?[0]))
+    }
+
+    /// 回报率能不能从主机改：有 0x8060，且不在板载模式（不认识的模式也按能改处理，写失败时界面会提示）。
+    pub fn report_rate_writable(&mut self) -> bool {
+        self.has(FEATURE_REPORT_RATE) && !matches!(self.onboard_mode(), Ok(Some(ONBOARD_MODE_ONBOARD)))
     }
 
     pub fn set_report_rate(&mut self, hz: u16) -> Result<()> {
