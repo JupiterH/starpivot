@@ -1,6 +1,8 @@
 // Windows 正式版不弹控制台窗口
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod images;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -174,6 +176,33 @@ fn set_low_battery_alert(app: AppHandle, alerts: State<'_, AlertState>, threshol
     Ok(())
 }
 
+// ---------- 设备图片 ----------
+
+fn image_store(app: &AppHandle) -> Result<images::Store, String> {
+    Ok(images::Store::new(data_dir(app, "device-images")?))
+}
+
+/// 全部自选的设备图：设备 key → 图片绝对路径（前端用 asset 协议加载）。
+#[tauri::command]
+fn device_images(app: AppHandle) -> Result<std::collections::BTreeMap<String, String>, String> {
+    Ok(image_store(&app)?.all())
+}
+
+/// 保存一台设备的图片。请求体是图片的原始字节，设备 key 放在请求头 x-device-key 里，
+/// 这样几 MB 的图片不用转成 JSON 数组。
+#[tauri::command]
+fn set_device_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("没有收到图片数据".into()) };
+    let key = request.headers().get("x-device-key").and_then(|v| v.to_str().ok()).ok_or("缺少设备标识")?;
+    image_store(&app)?.set(key, bytes)
+}
+
+/// 删掉一台设备的自选图片，回到默认图。
+#[tauri::command]
+fn clear_device_image(app: AppHandle, key: String) -> Result<(), String> {
+    image_store(&app)?.clear(&key)
+}
+
 /// 设备数据文件夹里有问题的文件（格式错误等）。
 #[tauri::command]
 fn device_data_problems(hub: State<'_, HubState>) -> Vec<String> {
@@ -275,6 +304,9 @@ fn main() {
             unrecognized_devices,
             get_settings,
             set_low_battery_alert,
+            device_images,
+            set_device_image,
+            clear_device_image,
             list_user_themes,
             open_themes_dir,
             open_devices_dir,

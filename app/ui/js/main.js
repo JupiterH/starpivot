@@ -6,6 +6,7 @@ import * as W from "./widgets.js";
 import { fromBackend, effectOf } from "./model.js";
 import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
+import { setCustomImages } from "./images.js";
 import { drawPicker } from "./picker.js";
 import * as vn from "./layouts/vn.js";
 import * as select from "./layouts/select.js";
@@ -18,7 +19,7 @@ const LAYOUTS = {
 };
 
 const S = { devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
-  settings: { low_battery_alert: 20 } };
+  settings: { low_battery_alert: 20 }, images: {} };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
 
@@ -109,6 +110,42 @@ async function copyUnrecognized() {
   } catch (e) { toast(`复制失败：${e}`, true); }
 }
 
+// ---------- 设备图片 ----------
+const MAX_IMAGE = 8 * 1024 * 1024;
+
+async function loadImages() {
+  const paths = await api.deviceImages().catch(() => ({}));
+  S.images = Object.fromEntries(Object.entries(paths).map(([k, p]) => [k, api.fileUrl(p)]));
+  setCustomImages(S.images);
+}
+
+/** 用户给设备选了一张图片：存到数据目录（浏览器预览时只放在内存里）。 */
+async function pickImage(d, file) {
+  if (file.size > MAX_IMAGE) return toast("图片太大了（最多 8 MB）", true);
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) return toast("只支持 PNG、JPEG、GIF、WebP 图片", true);
+  try {
+    if (api.inApp) {
+      const path = await api.setDeviceImage(d.key, new Uint8Array(await file.arrayBuffer()));
+      S.images[d.key] = `${api.fileUrl(path)}`;
+    } else {
+      S.images[d.key] = URL.createObjectURL(file);
+    }
+    setCustomImages(S.images);
+    toast(`已给「${d.nick}」换上新图片`);
+    render();
+  } catch (e) { toast(`换图片失败：${e}`, true); }
+}
+
+async function clearImage(d) {
+  try {
+    if (api.inApp) await api.clearDeviceImage(d.key);
+    delete S.images[d.key];
+    setCustomImages(S.images);
+    toast(`「${d.nick}」恢复默认图片`);
+    render();
+  } catch (e) { toast(`恢复失败：${e}`, true); }
+}
+
 async function setAlert(threshold) {
   try {
     await api.setLowBatteryAlert(threshold);
@@ -130,7 +167,7 @@ function render() {
   const ctx = {
     devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
-    go, refresh, imageEl: null, loadHistory, copyUnrecognized: api.inApp ? copyUnrecognized : null,
+    go, refresh, imageEl: null, loadHistory, pickImage, clearImage, copyUnrecognized: api.inApp ? copyUnrecognized : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
@@ -174,6 +211,7 @@ window.addEventListener("keydown", (e) => {
   S.host = await api.hostOs();
   S.deviceProblems = await api.deviceDataProblems().catch(() => []);
   S.settings = await api.getSettings().catch(() => S.settings);
+  await loadImages();
   await reloadThemes();
   api.onDevices(onBackend);
   await refresh();

@@ -14,6 +14,10 @@ export const openDevicesDir = () => call("open_devices_dir");
 export const deviceDataProblems = () => call("device_data_problems").then((r) => r ?? []);
 export const deviceHistory = (key, hours) => call("device_history", { key, hours }).then((r) => r ?? []);
 export const unrecognizedDevices = () => call("unrecognized_devices").then((r) => r ?? "");
+export const deviceImages = () => call("device_images").then((r) => r ?? {});
+/** 图片按原始字节发给后端，设备 key 放在请求头里（大图不用转成 JSON）。 */
+export const setDeviceImage = (key, bytes) => (inApp ? T.core.invoke("set_device_image", bytes, { headers: { "x-device-key": key } }) : Promise.resolve(null));
+export const clearDeviceImage = (key) => call("clear_device_image", { key });
 export const getSettings = () => call("get_settings").then((r) => r ?? { low_battery_alert: 20 });
 export const setLowBatteryAlert = (threshold) => call("set_low_battery_alert", { threshold });
 export const hostOs = () => call("host_os").then((r) => r ?? (navigator.platform.includes("Mac") ? "Mac" : "Windows"));
