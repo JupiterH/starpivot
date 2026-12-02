@@ -2,7 +2,7 @@
 name = "hidpp"
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "AGPL-3.0-or-later"
 description = "罗技 HID++ 2.0 协议：电量、DPI、灯光"
 
 [features]

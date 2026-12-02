@@ -9,5 +9,5 @@
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0"
   },
-  "license": "GPL-3.0-or-later"
+  "license": "AGPL-3.0-or-later"
 }
