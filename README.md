@@ -19,7 +19,7 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 - **设备图片**：每台设备都可以换成自己选的图片，读不了时自动退回线稿。
 - **申请支持新设备**：一键复制没识别的设备信息（厂商 ID、产品 ID、产品名、用途页，不含序列号和路径），贴到 issue 里即可。
 - **罗技设备**（HID++ 2.0，Unifying / Bolt / LIGHTSPEED 接收器、蓝牙、USB、G 系列耳机）：电量、DPI、回报率、灯光（常亮 / 呼吸 / 彩虹循环）。设备睡着时保留上次读数并显示为灰色。
-- **更多品牌**：索尼 DualSense / DUALSHOCK 4 手柄电量；macOS 上系统能读到电量的蓝牙设备；以及用 JSON 数据描述的设备（内置 13 份、88 个型号，用户也可以自己加），见 [docs/DEVICES.md](docs/DEVICES.md)。
+- **更多品牌**：索尼 DualSense / DUALSHOCK 4 手柄电量；Keydous NJ98 键盘（有线连接时认出型号、读电量，调回报率和整体灯效；这两项会存进键盘）；系统能读到电量的蓝牙设备（macOS 读系统记录，Windows 读蓝牙 LE 标准电池服务，例如 Xbox 无线控制器）；以及用 JSON 数据描述的设备（内置 13 份、88 个型号，用户也可以自己加），见 [docs/DEVICES.md](docs/DEVICES.md)。没有电池的 USB 有线鼠标、键盘、耳机、手柄也会列出来（显示为有线，不读电量）。
 - **主界面 + 详情页**：主界面（展台）列出所有设备和电量，点设备进入它的详情页，调灯光、DPI、按键，在「自定义」里改名、换图片和 3D 模型。
 - **主题可以自定义**：在主界面「🎨 外观」里切换主题；自己做的主题只用 JSON + CSS + 图片，不能带脚本。见 [docs/THEMES.md](docs/THEMES.md)。
 - **单键改色编辑器**：按键位数据画出键盘，点击或拖动给单个键上色（目前在演示模式里，用 Keydous NJ98 的键位）。
@@ -35,8 +35,9 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 | 索尼 DualSense / DUALSHOCK 4 | 按 Linux 内核 hid-playstation 的报告格式实现（只听不发），**未实机验证** |
 | JSON 数据描述的设备（容源、Lofree、雷蛇黑鲨 V3 Pro 等 88 个型号） | 数据来自 myfinder-device-battery，原项目标为 C 级（待实机验证） |
 | macOS 系统蓝牙电量 | 已实现，没有实机验证 |
-| Xbox 无线控制器、Switch Pro 手柄 | 只有界面（演示模式），后端未实现 |
-| Keydous NJ98 | 只有界面（演示模式），协议待接入 |
+| Windows 蓝牙 LE 电池服务 | 已实现，Xbox 无线控制器（蓝牙）在 Windows 11 上实测读到电量；只读已连接的设备 |
+| Xbox 无线控制器、Switch Pro 手柄 | Xbox 蓝牙连接时经系统电池服务显示电量；震动、Switch Pro 后端未实现 |
+| Keydous NJ98 | 有线连接：认型号、电量，调回报率和整体灯效（关 / 常亮 / 呼吸 / 循环），2026-12-02 实机验证；写入会存进键盘。2.4G 接收器下只显示为「2.4G 键盘」、只读电量；单键改色和改键仍是演示 |
 | 改键 | 只有界面（演示模式） |
 
 两个参考项目都和 G HUB、Logi Options+ 同时读电量（每个请求带轮换的软件 ID，不会认错对方的回包），星枢也照此实现，但还没在真机上验证；读不到时先退出它们再刷新。改 DPI、灯光时最好先退出它们，否则可能被它们改回去。
@@ -79,6 +80,7 @@ npx tauri build --bundles app   # macOS 只生成 .app
 cargo run -p periph-cli -- list
 cargo run -p periph-cli -- families          # 列出内置和自定义的设备数据
 cargo run -p periph-cli -- dpi 1600 --name pro
+cargo run -p periph-cli -- rate 500 --name nj98
 cargo run -p periph-cli -- led static ff0000
 cargo run -p periph-cli -- led breathe 00ff00 4000
 cargo run -p periph-cli -- led cycle

@@ -14,7 +14,9 @@ use crate::model::{DeviceInfo, Setting};
 pub mod families;
 pub mod logitech;
 pub mod playstation;
+pub mod rongyuan;
 pub mod system;
+pub mod usb;
 
 /// 一轮读取的上下文。
 pub struct Ctx<'a> {
@@ -59,12 +61,14 @@ pub trait Driver: Send {
     }
 }
 
-/// 内置驱动，按优先级排列：专用驱动在前，通用的数据驱动其次，系统电量最后（只补漏）。
+/// 内置驱动，按优先级排列：专用驱动在前，通用的数据驱动其次，系统电量和 USB 有线外设最后（只补漏）。
 pub fn builtin(user_devices_dir: Option<&Path>) -> Vec<Box<dyn Driver>> {
     vec![
         Box::new(logitech::Logitech::default()),
         Box::new(playstation::PlayStation),
+        Box::new(rongyuan::Rongyuan::default()),
         Box::new(families::Families::load(user_devices_dir)),
-        Box::new(system::SystemBattery),
+        Box::new(system::SystemBattery::default()),
+        Box::new(usb::Usb),
     ]
 }
