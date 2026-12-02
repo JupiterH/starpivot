@@ -2,14 +2,22 @@
 //! 会把电量报给系统，不需要逐个品牌写协议。只用来补漏：HID 驱动读到的同一设备不会重复显示。
 //!
 //! * macOS：`ioreg -r -l -k BatteryPercent` 列出所有带 BatteryPercent 属性的设备。
-//! * Windows：还没做（要走 WinRT 蓝牙 GATT 电池服务，myfinder 和 BatteryHub 都是这样做的）。
+//! * Windows：已配对、已连接的蓝牙 LE 设备的标准电池服务（WinRT GATT），见 `system_windows.rs`。
 
 use hidpp::battery::{Battery, ChargeState};
 
 use super::{Ctx, Driver};
 use crate::model::{DeviceInfo, Kind};
 
-pub struct SystemBattery;
+#[cfg(windows)]
+#[path = "system_windows.rs"]
+mod windows_ble;
+
+#[derive(Default)]
+pub struct SystemBattery {
+    #[cfg(windows)]
+    ble: windows_ble::WinBle,
+}
 
 impl Driver for SystemBattery {
     fn id(&self) -> &'static str {
@@ -25,8 +33,28 @@ impl Driver for SystemBattery {
             };
             parse_ioreg(&String::from_utf8_lossy(&out.stdout))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            self.ble.poll()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         Vec::new()
+    }
+}
+
+/// 只有名字时按名字猜设备类型。
+fn kind_from_name(name: &str) -> Kind {
+    let lower = name.to_lowercase();
+    if lower.contains("mouse") || lower.contains("trackpad") || name.contains("鼠标") {
+        Kind::Mouse
+    } else if lower.contains("keyboard") || name.contains("键盘") {
+        Kind::Keyboard
+    } else if lower.contains("controller") || lower.contains("gamepad") || name.contains("手柄") {
+        Kind::Gamepad
+    } else if lower.contains("headphone") || lower.contains("airpods") || lower.contains("headset") || name.contains("耳机") {
+        Kind::Headset
+    } else {
+        Kind::Other
     }
 }
 
@@ -77,19 +105,7 @@ pub fn parse_ioreg(text: &str) -> Vec<DeviceInfo> {
         if out.iter().any(|d| d.key == key) {
             continue; // 同一设备在 ioreg 里常出现好几层
         }
-        let lower = name.to_lowercase();
-        let kind = if lower.contains("mouse") || lower.contains("trackpad") || name.contains("鼠标") {
-            Kind::Mouse
-        } else if lower.contains("keyboard") || name.contains("键盘") {
-            Kind::Keyboard
-        } else if lower.contains("controller") || lower.contains("gamepad") || name.contains("手柄") {
-            Kind::Gamepad
-        } else if lower.contains("headphone") || lower.contains("airpods") || lower.contains("headset") || name.contains("耳机")
-        {
-            Kind::Headset
-        } else {
-            Kind::Other
-        };
+        let kind = kind_from_name(&name);
         let state = match e.charging {
             Some(true) => ChargeState::Charging,
             Some(false) => ChargeState::Discharging,
