@@ -10,6 +10,12 @@ export const setRate = (key, hz) => call("set_report_rate", { key, hz });
 export const setEffect = (key, effect) => call("set_effect", { key, effect });
 export const listUserThemes = () => call("list_user_themes").then((r) => r ?? []);
 export const openThemesDir = () => call("open_themes_dir");
+export const openDevicesDir = () => call("open_devices_dir");
+export const deviceDataProblems = () => call("device_data_problems").then((r) => r ?? []);
+export const deviceHistory = (key, hours) => call("device_history", { key, hours }).then((r) => r ?? []);
+export const unrecognizedDevices = () => call("unrecognized_devices").then((r) => r ?? "");
+export const getSettings = () => call("get_settings").then((r) => r ?? { low_battery_alert: 20 });
+export const setLowBatteryAlert = (threshold) => call("set_low_battery_alert", { threshold });
 export const hostOs = () => call("host_os").then((r) => r ?? (navigator.platform.includes("Mac") ? "Mac" : "Windows"));
 
 /** 主题包里的本地文件 → 可在页面中加载的地址（asset 协议）。 */

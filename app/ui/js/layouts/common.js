@@ -8,7 +8,9 @@ export function emptyState(ctx) {
     h("p", {}, "确认接收器已插好、设备已开机。", h("br"), "G HUB 或 Logi Options+ 开着时可能读不到，先退出它们再刷新。"),
     h("div.row.center", {},
       h("button.btn", { part: "button", onclick: ctx.refresh }, "刷新"),
-      h("button.btn.primary", { part: "button", onclick: () => ctx.setDemo(true) }, "看看演示")));
+      h("button.btn.primary", { part: "button", onclick: () => ctx.setDemo(true) }, "看看演示")),
+    ctx.copyUnrecognized ? h("p.muted", {}, "设备插着却没出现？",
+      h("button.btn.small", { part: "button", onclick: ctx.copyUnrecognized }, "复制设备信息，申请支持")) : null);
 }
 
 /** 设备代表色：按设备在列表里的顺序取主题配色。 */

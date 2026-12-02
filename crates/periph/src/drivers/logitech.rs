@@ -1,0 +1,221 @@
+//! 罗技 HID++ 驱动：接收器（Unifying / Bolt / LIGHTSPEED / Nano / 直通）、USB 线、蓝牙和 G 系列耳机。
+//! 协议细节在 hidpp crate 里，这里负责找设备、缓存身份、处理睡眠和改设置。
+
+use std::collections::{HashMap, HashSet};
+
+use hidpp::device::{Device, DeviceKind, Error as HidppError, LedZone, Presence, PING_TIMEOUT_ASLEEP, PING_TIMEOUT_FIRST};
+use hidpp::transport::{discover_in, Endpoint, EndpointKind, LOGITECH_VID};
+
+use super::{ApplyError, Ctx, Driver};
+use crate::model::{now, short_hash, DeviceInfo, Dpi, Kind, Rate, Setting};
+
+/// (物理接口, 槽位)
+type SlotId = (String, u8);
+
+/// 一个槽位上缓存的东西：设备身份、功能索引表、灯区，以及上一次的读数。
+#[derive(Default)]
+struct Slot {
+    unit: Option<u32>,
+    name: String,
+    kind: Option<Kind>,
+    features: HashMap<u16, u8>,
+    zones: Option<Vec<LedZone>>,
+    /// 上一轮没回应：这一轮只短试一下（myfinder 的做法），免得每轮白等 2 秒。
+    asleep: bool,
+    last: Option<DeviceInfo>,
+}
+
+#[derive(Default)]
+pub struct Logitech {
+    endpoints: Vec<Endpoint>,
+    slots: HashMap<SlotId, Slot>,
+    /// 上一轮返回的设备 key → 槽位，改设置时用。
+    keys: HashMap<String, SlotId>,
+    /// 读不出配对寄存器的接收器：以后直接逐个 ping，不再每轮白等寄存器超时。
+    no_pairing: HashSet<String>,
+}
+
+impl Driver for Logitech {
+    fn id(&self) -> &'static str {
+        "logitech"
+    }
+
+    fn poll(&mut self, ctx: &Ctx) -> Vec<DeviceInfo> {
+        if ctx.rescanned || self.endpoints.is_empty() {
+            match discover_in(ctx.api) {
+                Ok(eps) => self.endpoints = eps,
+                Err(e) => eprintln!("罗技：枚举失败：{e}"),
+            }
+            // 已经不存在的接口，丢掉它的缓存
+            let alive: Vec<&String> = self.endpoints.iter().map(|e| &e.instance).collect();
+            self.slots.retain(|(inst, _), _| alive.contains(&inst));
+            self.no_pairing.retain(|inst| alive.contains(&inst));
+        }
+        self.keys.clear();
+        let mut out = Vec::new();
+        for ep in &self.endpoints {
+            // 接收器优先读配对寄存器，只问真正配对了的槽位
+            let paired = if self.no_pairing.contains(&ep.instance) { None } else { ep.paired_slots() };
+            if paired.is_none() && ep.is_receiver() {
+                self.no_pairing.insert(ep.instance.clone());
+            }
+            let slots: Vec<(u8, Option<u32>)> = match paired {
+                Some(paired) => paired.iter().map(|p| (p.index, p.serial)).collect(),
+                None => ep.candidate_slots().into_iter().map(|i| (i, None)).collect(),
+            };
+            for (idx, serial) in slots {
+                if let Some(info) = read_slot(&mut self.slots, ep, idx, serial) {
+                    self.keys.insert(info.key.clone(), (ep.instance.clone(), idx));
+                    out.push(info);
+                }
+            }
+        }
+        out
+    }
+
+    fn apply(&mut self, _ctx: &Ctx, key: &str, setting: &Setting) -> Result<(), ApplyError> {
+        let Some(id) = self.keys.get(key).cloned() else { return Err(ApplyError::Failed("设备已断开".into())) };
+        let Some(ep) = self.endpoints.iter().find(|e| e.instance == id.0) else {
+            return Err(ApplyError::Stale("接收器已拔出".into()));
+        };
+        let slot = self.slots.entry(id.clone()).or_default();
+        let mut d = Device::with_features(&ep.transport, id.1, std::mem::take(&mut slot.features));
+        let result = match setting {
+            Setting::Dpi(v) => d.set_dpi(*v),
+            Setting::ReportRate(hz) => d.set_report_rate(*hz),
+            Setting::Effect(effect) => {
+                if slot.zones.is_none() {
+                    slot.zones = d.led_zones().ok();
+                }
+                match slot.zones.as_deref() {
+                    Some(zones) if !zones.is_empty() => d.set_effect_all(zones, effect),
+                    _ => Err(HidppError::Unsupported(hidpp::led::FEATURE_COLOR_LED_EFFECTS)),
+                }
+            }
+        };
+        slot.features = d.into_features();
+        result.map_err(|e| match e {
+            HidppError::Io(m) => ApplyError::Stale(m),
+            other => ApplyError::Failed(other.to_string()),
+        })
+    }
+}
+
+/// 读一个槽位。没有设备时返回 None；设备在睡觉时返回上一次的读数（标成离线）。
+fn read_slot(slots: &mut HashMap<SlotId, Slot>, ep: &Endpoint, idx: u8, serial: Option<u32>) -> Option<DeviceInfo> {
+    let id: SlotId = (ep.instance.clone(), idx);
+    let slot = slots.entry(id.clone()).or_default();
+    let timeout = if slot.asleep { PING_TIMEOUT_ASLEEP } else { PING_TIMEOUT_FIRST };
+    match ep.probe(idx, timeout) {
+        Ok(Presence::Online(..)) => slot.asleep = false,
+        Ok(Presence::Empty) => {
+            // 槽位空了：忘掉之前的设备，以后配对的新设备从头读
+            slots.remove(&id);
+            return None;
+        }
+        // 睡着、关机、老协议、读写出错：保留上一次的读数，显示成离线
+        _ => {
+            slot.asleep = true;
+            return slot.last.as_ref().map(|l| DeviceInfo { online: false, ..l.clone() });
+        }
+    }
+
+    let mut d = Device::with_features(&ep.transport, idx, std::mem::take(&mut slot.features));
+    let unit = d.unit_id().ok().flatten().or(serial);
+    if slot.unit.is_some() && unit.is_some() && unit != slot.unit {
+        // 槽位换了一台设备：缓存全部作废
+        *slot = Slot::default();
+        d = Device::new(&ep.transport, idx);
+    }
+    slot.unit = unit;
+    if slot.name.is_empty() {
+        slot.name = d.name().unwrap_or_default();
+    }
+    if slot.kind.is_none() {
+        slot.kind = d.kind().ok().map(|k| match k {
+            DeviceKind::Mouse => Kind::Mouse,
+            DeviceKind::Keyboard => Kind::Keyboard,
+            DeviceKind::Headset => Kind::Headset,
+            DeviceKind::Other if ep.kind == EndpointKind::Headset => Kind::Headset,
+            DeviceKind::Other => Kind::Other,
+        });
+    }
+    let kind = slot.kind.unwrap_or(if ep.kind == EndpointKind::Headset { Kind::Headset } else { Kind::Other });
+    let name = if slot.name.is_empty() { ep.transport.product.clone() } else { slot.name.clone() };
+
+    let battery = d.battery().ok();
+    let dpi = if kind == Kind::Mouse {
+        d.dpi().ok().map(|(choices, current, default)| Dpi { current, default, choices })
+    } else {
+        None
+    };
+    let rate = d.report_rate().ok().map(|(choices, current)| Rate { current, choices });
+    if slot.zones.is_none() {
+        slot.zones = match d.led_zones() {
+            Ok(z) => Some(z),
+            Err(HidppError::Unsupported(_)) => Some(Vec::new()),
+            Err(_) => None, // 临时读不到，下一轮再试
+        };
+    }
+    slot.features = d.into_features();
+
+    let key = match unit {
+        // unit id 跟着设备走：换接收器、换线连都不变
+        Some(u) => format!("logitech:{u:08X}"),
+        None => format!("logitech:{:04x}:{}:{idx:02x}", ep.transport.product_id, short_hash(&ep.instance)),
+    };
+    let info = DeviceInfo {
+        key,
+        driver: "logitech",
+        model: model_of(&name),
+        kind,
+        brand: "Logitech".into(),
+        name,
+        conn: conn_of(ep),
+        online: true,
+        seen_at: now(),
+        source: "HID++".into(),
+        vid: Some(LOGITECH_VID),
+        pid: Some(ep.transport.product_id),
+        battery,
+        dpi,
+        rate,
+        zones: slot.zones.clone().unwrap_or_default(),
+        eta: None,
+    };
+    slot.last = Some(info.clone());
+    Some(info)
+}
+
+/// 由设备名推出型号 id：小写、去掉品牌前缀、非字母数字换成连字符。
+pub fn model_of(name: &str) -> String {
+    let n = name.to_lowercase();
+    if n.contains("pro") && n.contains("wireless") && !n.contains("superlight") {
+        return "logitech:pro-wireless".into();
+    }
+    if n.contains("m650") {
+        return "logitech:m650".into();
+    }
+    let slug: String = n
+        .trim_start_matches("logitech")
+        .trim_start_matches("logi")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("logitech:{}", slug.split('-').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-"))
+}
+
+fn conn_of(ep: &Endpoint) -> String {
+    match ep.kind {
+        EndpointKind::Passthrough => "LIGHTSPEED 接收器".into(),
+        EndpointKind::Receiver => match ep.transport.product_id {
+            0xC539 | 0xC53A | 0xC53D | 0xC53F | 0xC541 | 0xC545 | 0xC547 | 0xC54D => "LIGHTSPEED 接收器".into(),
+            0xC548 => "Bolt 接收器".into(),
+            0xC52B | 0xC532 => "Unifying 接收器".into(),
+            _ => "接收器".into(),
+        },
+        EndpointKind::Headset => "无线接收器".into(),
+        EndpointKind::Bluetooth => "蓝牙".into(),
+        EndpointKind::Wired => "USB".into(),
+    }
+}
