@@ -15,6 +15,7 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 - **电量历史和剩余时间**：记录最近 7 天的电量，概览里画出最近 24 小时的曲线和未来 12 小时的预测，并估算还能用多久（充电时估算多久充满）。数据不够时不硬猜。
 - **读数新旧一目了然**：睡眠或关机的设备变灰并显示「读到于 x 分钟前」；按电压换算的电量标「≈」，菜单栏标「~」。
 - **低电量提醒**：系统通知，阈值 10% / 15% / 20% / 30% 可选或关闭，每台设备每次放电只提醒一次。
+- **设备图片**：每台设备都可以换成自己选的图片，读不了时自动退回线稿。
 - **申请支持新设备**：一键复制没识别的设备信息（厂商 ID、产品 ID、产品名、用途页，不含序列号和路径），贴到 issue 里即可。
 - **罗技设备**（HID++ 2.0，Unifying / Bolt / LIGHTSPEED 接收器、蓝牙、USB、G 系列耳机）：电量、DPI、回报率、灯光（常亮 / 呼吸 / 彩虹循环）。设备睡着时保留上次读数并显示为灰色。
 - **更多品牌**：索尼 DualSense / DUALSHOCK 4 手柄电量；macOS 上系统能读到电量的蓝牙设备；以及用 JSON 数据描述的设备（内置 13 份、88 个型号，用户也可以自己加），见 [docs/DEVICES.md](docs/DEVICES.md)。
@@ -62,7 +63,11 @@ npx tauri build --bundles app   # macOS 只生成 .app
 
 界面调试：在 `app` 目录运行 `npm run preview`，浏览器打开 `http://localhost:8778/`，会显示演示设备。
 
-设备图：厂商产品图不随仓库分发。可以自己放到 `app/ui/assets/devices/`（文件名见 `app/ui/js/images.js`），没有图时显示线稿。
+设备图：厂商产品图不随仓库分发。按顺序取第一个有的：
+1. 在设备的「概览」里点「给它换张图片」，选一张 PNG / JPEG / GIF / WebP（最大 8 MB），按设备保存在数据目录的 `device-images/`，随时可以「恢复默认图片」；
+2. 主题里按型号指定的图（见 [docs/THEMES.md](docs/THEMES.md)）；
+3. 编译前放进 `app/ui/assets/devices/` 的图（文件名见 `app/ui/js/images.js`）；
+4. 按设备类型画的线稿。图片读不了时也会退回线稿。
 
 ## 命令行
 

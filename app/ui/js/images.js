@@ -1,5 +1,8 @@
-// 设备图。优先用主题提供的图，其次用 assets/devices/ 里的图（厂商图版权归厂商，不随仓库分发，
-// 由用户自己放），都没有就画一个按类型区分的简单线稿。
+// 设备图，按顺序取第一个有的：
+// 1. 用户给这台设备选的图片（按设备 key，存在数据目录，见 src-tauri/src/images.rs）；
+// 2. 主题提供的图（按型号）；
+// 3. assets/devices/ 里的图（厂商图版权归厂商，不随仓库分发）；
+// 4. 按类型画的简单线稿。图片读不了时也退回线稿。
 import { h } from "./dom.js";
 
 const LOCAL = {
@@ -12,6 +15,11 @@ const LOCAL = {
 
 let themeImages = {};
 export function setThemeImages(map) { themeImages = map ?? {}; }
+
+let customImages = {};
+/** 用户自选的设备图：设备 key → 可加载的地址。 */
+export function setCustomImages(map) { customImages = map ?? {}; }
+export const hasCustomImage = (d) => !!customImages[d.key];
 
 const FALLBACK = {
   mouse: `<svg viewBox="0 0 120 160"><path d="M60 10c27 0 44 21 44 56v34c0 30-19 50-44 50S16 130 16 100V66C16 31 33 10 60 10z"/><path d="M60 10v50M16 60h88"/><rect x="54" y="26" width="12" height="22" rx="6"/></svg>`,
@@ -32,7 +40,7 @@ export function deviceImage(d) {
     state: [lit && "lit", lit && L.effect, d.online === false && "offline"],
     style: { "--glow": glow ?? "transparent", "--glow-period": (L?.period ?? 4000) + "ms" },
   });
-  const src = themeImages[d.model] ?? (LOCAL[d.model] ? `assets/devices/${LOCAL[d.model]}` : null);
+  const src = customImages[d.key] ?? themeImages[d.model] ?? (LOCAL[d.model] ? `assets/devices/${LOCAL[d.model]}` : null);
   const fallback = () => { wrap.innerHTML = FALLBACK[d.type] ?? FALLBACK.mouse; wrap.classList.add("fallback"); };
   if (src) {
     const img = h("img", { src, alt: `${d.brand} ${d.name}`, draggable: "false", onerror: fallback });
