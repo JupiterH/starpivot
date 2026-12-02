@@ -3,10 +3,10 @@
 const KEY = "periph.prefs.v1";
 
 const defaults = {
-  theme: "band",
+  theme: "plain",
   demo: false,
   display: "3d",      // 主设备图："3d" 或 "image"
-  autoRotate: true,   // 3D 时自动慢慢旋转
+  autoRotate: false,  // 3D 时自动慢慢旋转（默认不转，在「外观」里勾选）
   names: {},   // 浏览器预览时的设备改名：设备 key -> 名字
   lights: {},  // 设备 key -> 上次的灯光设置（设备读不回当前灯效，所以由程序记住）
 };

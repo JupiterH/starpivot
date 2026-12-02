@@ -108,9 +108,11 @@ impl Driver for Rongyuan {
             d.vid = Some(ids.0);
             d.pid = Some(ids.1);
             d.battery = read(&dev, CMD_GET_BATTERY).and_then(|r| parse_battery(&r));
-            d.rate = read(&dev, CMD_GET_REPORT_RATE)
-                .and_then(|r| parse_report_rate(&r))
-                .map(|hz| Rate { current: hz, choices: RATES.iter().rev().map(|(hz, _)| *hz).collect() });
+            d.rate = read(&dev, CMD_GET_REPORT_RATE).and_then(|r| parse_report_rate(&r)).map(|hz| Rate {
+                current: hz,
+                choices: RATES.iter().rev().map(|(hz, _)| *hz).collect(),
+                writable: true,
+            });
             // 整个键盘当成一个灯区，支持关、常亮、呼吸、循环
             let effects = [EFFECT_OFF, EFFECT_STATIC, EFFECT_BREATHE, EFFECT_CYCLE];
             d.zones = vec![LedZone {

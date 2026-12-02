@@ -1,6 +1,6 @@
 // 界面控件。结构和交互在这里，外观由布局 CSS + 主题决定。
 import { h, put, toast } from "./dom.js";
-import { pct, pctText, typeText, isLow, ageText, etaText } from "./model.js";
+import { pct, pctText, typeText, isLow, ageText, etaText, etaPendingText } from "./model.js";
 import { NJ98 } from "./keyboards/nj98.js";
 import { hasCustomImage, hasCustomModel } from "./images.js";
 
@@ -38,7 +38,9 @@ export function battery(d) {
     h("div.battery-num", {}, pctText(d), d.battery.charging ? h("span.bolt", {}, "⚡") : null),
     h("div.battery-bar", {}, h("div.battery-fill", { style: { width: p + "%" } })),
     h("div.battery-sub", {}, sub.filter(Boolean).join(" · ")),
-    etaText(d) ? h("div.battery-eta", { part: "eta" }, etaText(d)) : null);
+    etaText(d) ? h("div.battery-eta", { part: "eta" }, etaText(d))
+      : etaPendingText(d) ? h("div.battery-eta", { part: "eta", state: "pending", title: etaPendingText(d).join("") },
+        etaPendingText(d)[0], h("span.eta-more", {}, etaPendingText(d)[1])) : null);
 }
 
 // ---------- 设备图片 ----------
@@ -63,6 +65,50 @@ export function nameControls(d, ctx) {
   };
   view();
   return box;
+}
+
+const PENCIL = `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+
+/**
+ * 设备大标题：鼠标移上去时名字旁边出现铅笔按钮，点它就地改名（「自定义」分区里的改名是同一件事）。
+ * 回车或点别处保存，Esc 放弃；清空后保存表示恢复设备自己的名字。
+ */
+export function nameTitle(d, ctx, tag = "h1") {
+  const el = h(`${tag}.name-title`, { part: "device-name" });
+  // 铅笔和名字的最后一个词（中文是最后一个字）绑在一起不折行，名字折行时铅笔不会单独掉到下一行留出空白
+  const view = () => {
+    const label = d.label;
+    const cut = /\s/.test(label.trim()) ? label.search(/\S+\s*$/) : Math.max(0, label.length - 1);
+    put(el, h("span.name-text", {}, label.slice(0, cut),
+      h("span.name-tail", {}, label.slice(cut),
+        h("button.name-edit", { type: "button", part: "rename", title: "改名", "aria-label": `给「${label}」改名`, html: PENCIL,
+          onclick: (e) => { e.stopPropagation(); edit(); } }))));
+  };
+  const edit = () => {
+    // 输入框至少和原来的名字一样宽（标题所在的容器可能是按内容收缩的，100% 宽会被压窄）
+    const textW = el.querySelector(".name-text")?.getBoundingClientRect().width ?? 0;
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      const v = input.value.trim();
+      if (save && v !== d.label) ctx.renameDevice(d, v); else view();
+    };
+    const input = h("input.name-input", { value: d.label, maxlength: "40", placeholder: d.name, "aria-label": "设备名称", spellcheck: "false",
+      onkeydown: (e) => {
+        if (e.key === "Enter") { e.preventDefault(); finish(true); }
+        if (e.key === "Escape") { e.stopPropagation(); finish(false); }
+      },
+      onclick: (e) => e.stopPropagation(),
+      onblur: () => finish(true) });
+    const room = el.parentElement?.clientWidth ?? Infinity;  // 最宽不超过标题所在的区域，名字更长就在框里横向滚动
+    if (textW) input.style.minWidth = `${Math.min(Math.ceil(textW) + 8, room)}px`;
+    put(el, input);
+    input.focus();
+    input.select();
+  };
+  view();
+  return el;
 }
 
 /** 「换设备图片」和「恢复默认图片」按钮。 */
@@ -148,7 +194,7 @@ export function meter(d, n = 12) {
 }
 
 export function info(d) {
-  const rows = [["类型", typeText[d.type]], ["品牌", d.brand], ["连接", d.conn], ["这台电脑", d.host],
+  const rows = [["类型", typeText[d.type]], ["品牌", d.brand], ["连接", d.conn],
     d.rate ? ["回报率", d.rate.current + " Hz"] : null, d.dpi ? ["DPI", d.dpi.current] : null,
     d.source ? ["读数来源", d.source] : null];
   return h("dl.info", { part: "info" }, rows.filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))));
@@ -254,21 +300,29 @@ export function performance(d, ctx) {
   const box = h("div.stack", { part: "performance" });
   if (d.dpi) {
     const D = d.dpi;
-    const val = h("b.big-num", {}, D.current);
     const presets = (D.list ?? [400, 800, 1200, 1600, 3200, 6400].filter((v) => v >= D.min && v <= D.max));
-    const commit = (v) => { D.current = v; val.textContent = v; ctx.setDpi(d, v); };
-    box.append(h("div.field", {},
-      h("div.row.spread", {}, h("span.field-label", {}, "DPI"), val),
-      D.list
-        ? seg(D.list.map((v) => [v, String(v)]), D.current, commit)
-        : [slider("拖动调节", { min: D.min, max: Math.min(D.max, 12800), step: D.step ?? 50, value: D.current, onInput: (v) => (val.textContent = v), onCommit: commit }),
-           h("div.row.wrap", {}, presets.map((p) => h("button.btn.small", { part: "button", state: p === D.current ? "selected" : null, onclick: () => commit(p) }, p)))]));
+    const field = h("div.field");
+    // 改了 DPI 就整块重画：数字、滑块位置、预设按钮的选中状态一起跟着变
+    //（原来只改了数字，演示模式和设备还没回读时，按钮和滑块停在旧值上）
+    const draw = () => {
+      const val = h("b.big-num", {}, D.current);
+      put(field,
+        h("div.row.spread", {}, h("span.field-label", {}, "DPI"), val),
+        D.list
+          ? seg(D.list.map((v) => [v, String(v)]), D.current, commit)
+          : [slider("拖动调节", { min: D.min, max: Math.min(D.max, 12800), step: D.step ?? 50, value: D.current, onInput: (v) => (val.textContent = v), onCommit: commit }),
+             h("div.row.wrap", {}, presets.map((p) => h("button.btn.small", { part: "button", state: p === D.current ? "selected" : null, onclick: () => commit(p) }, p)))]);
+    };
+    const commit = (v) => { D.current = v; ctx.setDpi(d, v); draw(); };
+    draw();
+    box.append(field);
   }
-  if (d.rate) {
+  // 回报率只在能改时给选项（罗技鼠标在板载配置模式下由鼠标里存的配置决定，写了会被拒绝）；当前值在「概览」里
+  if (d.rate?.writable) {
     box.append(h("div.field", {}, h("span.field-label", {}, "回报率"),
       seg(d.rate.choices.map((v) => [v, v + " Hz"]), d.rate.current, (v) => { d.rate.current = v; ctx.setRate(d, v); })));
   }
-  if (!d.dpi && !d.rate) box.append(h("p.muted", {}, "这个设备不支持调 DPI 和回报率。"));
+  if (!d.dpi && !d.rate?.writable) box.append(h("p.muted", {}, "这个设备不支持调 DPI 和回报率。"));
   return box;
 }
 
@@ -362,7 +416,7 @@ export function sections(d) {
   return [
     ["overview", "概览"],
     d.lighting ? ["lighting", "灯光"] : null,
-    d.dpi || d.rate ? ["perf", "性能"] : null,
+    d.dpi || d.rate?.writable ? ["perf", "性能"] : null,
     d.type === "pad" && d.rumble ? ["pad", "震动与摇杆"] : null,
     d.buttons?.length ? ["keys", "按键"] : null,
     ["custom", "自定义"],

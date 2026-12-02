@@ -18,7 +18,7 @@ export function setThemeImages(map) { themeImages = map ?? {}; }
 
 // ---------- 3D ----------
 let display = "3d";        // 主设备的展示方式："3d" 或 "image"
-let autoRotate = true;
+let autoRotate = false;
 let customModels = {};     // 用户自选的 .glb：设备 key → 可加载的地址
 let mod3d = null;          // device3d.js 模块（第一次用到时才加载）
 let webgl = null;
@@ -52,6 +52,7 @@ const FALLBACK = {
  */
 export function deviceImage(d, { hero = false } = {}) {
   const wrap = image2d(d);
+  if (hero && display !== "3d") document.documentElement.style.setProperty("--dev3d-turn", "0deg"); // 图片不转，底座转盘也回正
   if (!hero || display !== "3d") return wrap;
   webgl ??= (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; } })();
   if (!webgl) return wrap;
@@ -79,7 +80,13 @@ function image2d(d) {
     style: { "--glow": glow ?? "transparent", "--glow-period": (L?.period ?? 4000) + "ms" },
   });
   const src = customImages[d.key] ?? themeImages[d.model] ?? (LOCAL[d.model] ? `assets/devices/${LOCAL[d.model]}` : null);
-  const fallback = () => { wrap.innerHTML = FALLBACK[d.type] ?? FALLBACK.mouse; wrap.classList.add("fallback"); };
+  // 图片加载失败是异步的，这时 3D 画布可能已经挂进 wrap：只换掉 <img>，不能清空整个 wrap，
+  // 否则画布被删掉、线稿又因为 .ready 是透明的，主设备区域就成了一片空白。
+  const fallback = () => {
+    wrap.querySelector(":scope > img")?.remove();
+    wrap.insertAdjacentHTML("afterbegin", FALLBACK[d.type] ?? FALLBACK.mouse);
+    wrap.classList.add("fallback");
+  };
   if (src) {
     const img = h("img", { src, alt: `${d.brand} ${d.name}`, draggable: "false", onerror: fallback });
     wrap.append(img);

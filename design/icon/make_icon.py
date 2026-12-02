@@ -9,6 +9,9 @@
 改完配色后刷新 icon.icns 和各尺寸 PNG/ICO：在 app 目录下 `npm install` 后运行
 `npx tauri icon ../design/icon/icon-dawn.png -o <临时目录>`（用 1024px 的源图），再把需要的文件拷进
 app/src-tauri/icons/；它还会生成 android/、ios/ 两个文件夹，本项目用不到，不要拷。
+
+Windows 的 icon.ico 不用 tauri icon 生成的那份（四周留白太多，任务栏上显得小），
+改完配色后另外运行 `python3 make_icon.py windows`，直接覆盖 app/src-tauri/icons/icon.ico。
 """
 import math
 import sys
@@ -68,6 +71,31 @@ def gradient(c1, c2):
 
 
 def make(name):
+    out = render(name).resize((1024, 1024), Image.LANCZOS)
+    path = OUT / f"icon-{name}.png"
+    out.save(path)
+    return out
+
+
+# Windows 版：macOS 图标四周有约 10% 的透明留白，放进 Windows 任务栏会比别的图标小一圈。
+# Windows 图标的主体应该几乎铺满画布，所以从同一张设计稿把圆角方块裁出来（只留一点边），再放大。
+WIN_MARGIN = 26          # 裁切时圆角方块外留的边（1024 坐标），主体约占画布 94%
+WIN_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]  # 任务栏、标题栏、资源管理器、Alt+Tab 会用到的尺寸
+
+
+def make_windows(name="dawn"):
+    """生成 Windows 用的 icon.ico（直接写到 app/src-tauri/icons/），以及一张预览图 icon-<方案>-windows.png。"""
+    big = render(name)
+    a, b = (100 - WIN_MARGIN) * S, (924 + WIN_MARGIN) * S
+    full = big.crop((a, a, b, b)).resize((1024, 1024), Image.LANCZOS)
+    full.save(OUT / f"icon-{name}-windows.png")
+    ico = OUT.parent.parent / "app" / "src-tauri" / "icons" / "icon.ico"
+    full.save(ico, format="ICO", sizes=[(s, s) for s in WIN_SIZES])
+    return full
+
+
+def render(name):
+    """按方案画出超采样（N×N）的图标。"""
     c = SCHEMES[name]
     cx = cy = N / 2
     img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
@@ -113,11 +141,7 @@ def make(name):
     # v2：再描一圈很淡的深色边，浅色底在浅色背景上也有边（深色方案上几乎看不见）
     ImageDraw.Draw(edge).rounded_rectangle([pad, pad, N - pad, N - pad], radius=185 * S, outline=(30, 30, 60, 32), width=2 * S)
     img.alpha_composite(edge)
-
-    out = img.resize((1024, 1024), Image.LANCZOS)
-    path = OUT / f"icon-{name}.png"
-    out.save(path)
-    return out
+    return img
 
 
 def make_tray():
@@ -158,6 +182,10 @@ def make_tray():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["windows"]:
+        make_windows("dawn")
+        print("icon-dawn-windows.png, app/src-tauri/icons/icon.ico")
+        sys.exit()
     names = sys.argv[1:] or list(SCHEMES)
     imgs = [make(n) for n in names]
     make_tray()

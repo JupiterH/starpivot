@@ -8,6 +8,7 @@ import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
 import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
 import { drawPicker } from "./picker.js";
+import { mountTitlebar } from "./titlebar.js";
 import * as select from "./layouts/select.js";
 
 // 只有「展台」一种布局，不提供切换。body[data-layout=select] 仍然写上，主题 CSS 依赖它；
@@ -98,7 +99,8 @@ const actions = {
   },
   setRate(d, hz) {
     if (d.demo) return toast(`回报率 → ${hz} Hz（演示）`);
-    api.setRate(d.key, hz).then(() => toast(`回报率已设为 ${hz} Hz`)).catch((e) => toast(`回报率设置失败：${e}`, true));
+    // 失败时重读一次设备，界面不再停在没生效的选项上
+    api.setRate(d.key, hz).then(() => toast(`回报率已设为 ${hz} Hz`)).catch((e) => { toast(`回报率设置失败：${e}`, true); refresh(); });
   },
 };
 
@@ -122,7 +124,7 @@ async function copyUnrecognized() {
 }
 
 // ---------- 设备图片和 3D 模型 ----------
-const applyDisplay = () => setDisplay(store.get("display") ?? "3d", store.get("autoRotate") ?? true);
+const applyDisplay = () => setDisplay(store.get("display") ?? "3d", store.get("autoRotate") ?? false);
 applyDisplay();
 const MAX_IMAGE = 8 * 1024 * 1024;
 
@@ -281,6 +283,7 @@ window.addEventListener("keydown", (e) => {
 
 (async () => {
   window.__uiLog?.("main start");
+  mountTitlebar().catch((e) => console.warn("标题栏加载失败：", e));
   S.host = await api.hostOs();
   S.settings = await api.getSettings().catch(() => S.settings);
   await loadImages();

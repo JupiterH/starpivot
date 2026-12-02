@@ -147,7 +147,11 @@ fn list(h: &mut Hub) {
             println!("    DPI：当前 {}，默认 {}，可选 {:?}", dpi.current, dpi.default, dpi.choices);
         }
         if let Some(r) = &d.rate {
-            println!("    回报率：{} Hz，可选 {:?}", r.current, r.choices);
+            if r.writable {
+                println!("    回报率：{} Hz，可选 {:?}", r.current, r.choices);
+            } else {
+                println!("    回报率：{} Hz（板载配置模式，由鼠标里存的配置决定，不能从这里改）", r.current);
+            }
         }
         for z in &d.zones {
             let ids: Vec<String> = z.effects.iter().map(|e| format!("{:#06x}", e.id)).collect();
