@@ -7,8 +7,11 @@ use std::time::Duration;
 
 use hidpp::battery::ChargeState;
 use hidpp::led::Effect;
+use periph::alerts::LowBattery;
+use periph::history::Point;
 use periph::{DeviceInfo, Hub, Setting};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tauri_plugin_notification::NotificationExt;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -16,6 +19,41 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 const TRAY_ID: &str = "main-tray";
 /// 后台刷新电量的间隔。
 const REFRESH_EVERY: Duration = Duration::from_secs(300);
+/// 多久看一次有没有设备插拔（只比较 HID 设备列表，不读设备）。
+const HOTPLUG_EVERY: Duration = Duration::from_secs(3);
+
+/// 用户设置，存在数据目录的 settings.json。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Settings {
+    /// 低电量提醒阈值（百分比），null 表示关闭。
+    low_battery_alert: Option<u8>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { low_battery_alert: Some(20) }
+    }
+}
+
+fn load_settings(app: &AppHandle) -> Settings {
+    data_file(app, "settings.json")
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(app: &AppHandle, s: &Settings) -> Result<(), String> {
+    let path = data_file(app, "settings.json").ok_or("找不到数据目录")?;
+    std::fs::write(path, serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+fn data_file(app: &AppHandle, name: &str) -> Option<PathBuf> {
+    let dir = app.path().app_data_dir().ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(name))
+}
+
+struct AlertState(Mutex<LowBattery>);
 
 /// 设备层。HID 访问一次只允许一个，避免两个请求的回包串在一起，所以整个 Hub 放在锁里。
 #[derive(Clone)]
@@ -45,7 +83,9 @@ fn tray_text(devs: &[DeviceInfo]) -> String {
         .filter_map(|d| {
             let b = d.battery.as_ref()?;
             let charging = matches!(b.state, ChargeState::Charging);
-            let pct = b.percent.map(|p| format!("{p}%")).unwrap_or_else(|| "?".into());
+            // 由电压估算的电量前面加 ~，不假装精确到 1%
+            let approx = if b.millivolts.is_some() { "~" } else { "" };
+            let pct = b.percent.map(|p| format!("{approx}{p}%")).unwrap_or_else(|| "?".into());
             Some(format!("{} {pct}{}", short_name(&d.name), if charging { "⚡" } else { "" }))
         })
         .collect::<Vec<_>>()
@@ -68,7 +108,16 @@ async fn scan(app: &AppHandle, rescan: bool) -> Result<Vec<DeviceInfo>, String> 
     let hub = app.state::<HubState>().inner().clone();
     let devs = tauri::async_runtime::spawn_blocking(move || hub.with(|h| h.poll(rescan))).await.map_err(|e| e.to_string())?;
     update_tray(app, &devs);
+    notify_low_battery(app, &devs);
     Ok(devs)
+}
+
+/// 低电量时发系统通知（每台设备每轮放电一次）。
+fn notify_low_battery(app: &AppHandle, devs: &[DeviceInfo]) {
+    let due = app.state::<AlertState>().0.lock().unwrap_or_else(|e| e.into_inner()).check(devs);
+    for (name, pct) in due {
+        let _ = app.notification().builder().title("星枢：电量低").body(format!("{name} 只剩 {pct}%，记得充电")).show();
+    }
 }
 
 /// 前端主动刷新：直接返回结果，不再另外推送事件（否则同一份数据会渲染两次）。
@@ -95,6 +144,34 @@ async fn set_report_rate(hub: State<'_, HubState>, key: String, hz: u16) -> Resu
 #[tauri::command]
 async fn set_effect(hub: State<'_, HubState>, key: String, effect: Effect) -> Result<(), String> {
     apply(hub, key, Setting::Effect(effect)).await
+}
+
+/// 某台设备最近 hours 小时的电量历史。
+#[tauri::command]
+fn device_history(hub: State<'_, HubState>, key: String, hours: u64) -> Vec<Point> {
+    hub.with(|h| h.history(&key, hours.min(7 * 24)))
+}
+
+/// 没识别的设备信息（文字），用户复制后申请支持。
+#[tauri::command]
+fn unrecognized_devices(hub: State<'_, HubState>) -> String {
+    hub.with(|h| h.unrecognized_report())
+}
+
+#[tauri::command]
+fn get_settings(app: AppHandle) -> Settings {
+    load_settings(&app)
+}
+
+/// 设置低电量提醒阈值；null 表示关闭。
+#[tauri::command]
+fn set_low_battery_alert(app: AppHandle, alerts: State<'_, AlertState>, threshold: Option<u8>) -> Result<(), String> {
+    let threshold = threshold.map(|t| t.clamp(5, 50));
+    let mut s = load_settings(&app);
+    s.low_battery_alert = threshold;
+    save_settings(&app, &s)?;
+    alerts.0.lock().unwrap_or_else(|e| e.into_inner()).threshold = threshold;
+    Ok(())
 }
 
 /// 设备数据文件夹里有问题的文件（格式错误等）。
@@ -187,12 +264,17 @@ async fn background_refresh(app: AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             list_devices,
             set_dpi,
             set_report_rate,
             set_effect,
             device_data_problems,
+            device_history,
+            unrecognized_devices,
+            get_settings,
+            set_low_battery_alert,
             list_user_themes,
             open_themes_dir,
             open_devices_dir,
@@ -205,7 +287,12 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let devices_dir = data_dir(app.handle(), "devices").ok();
-            let hub = Hub::new(devices_dir.as_deref())?;
+            let mut hub = Hub::new(devices_dir.as_deref())?;
+            if let Some(path) = data_file(app.handle(), "history.json") {
+                hub = hub.with_history_file(&path);
+            }
+            let settings = load_settings(app.handle());
+            app.manage(AlertState(Mutex::new(LowBattery::new(settings.low_battery_alert))));
             for p in hub.problems() {
                 eprintln!("设备数据：{p}");
             }
@@ -235,6 +322,24 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            // 插拔检测：HID 设备列表变了就马上读一轮（BatteryHub 也是插拔即刷新）。
+            // 读设备时 Hub 被占用就跳过这一次，不排队等待。
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let hub = handle.state::<HubState>().inner().clone();
+                let mut last = None;
+                loop {
+                    std::thread::sleep(HOTPLUG_EVERY);
+                    let Ok(mut h) = hub.0.try_lock() else { continue };
+                    let fp = h.hid_fingerprint();
+                    drop(h);
+                    if last.is_some_and(|l| l != fp) {
+                        tauri::async_runtime::spawn(background_refresh(handle.clone()));
+                    }
+                    last = Some(fp);
+                }
+            });
 
             // 后台定时刷新电量
             let handle = app.handle().clone();

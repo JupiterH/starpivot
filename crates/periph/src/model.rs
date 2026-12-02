@@ -68,6 +68,8 @@ pub struct DeviceInfo {
     pub dpi: Option<Dpi>,
     pub rate: Option<Rate>,
     pub zones: Vec<LedZone>,
+    /// 剩余时间（或充满时间）估算，由 Hub 按电量历史填写；数据不够时为空。
+    pub eta: Option<crate::history::Estimate>,
 }
 
 impl DeviceInfo {
@@ -90,6 +92,7 @@ impl DeviceInfo {
             dpi: None,
             rate: None,
             zones: Vec::new(),
+            eta: None,
         }
     }
 }

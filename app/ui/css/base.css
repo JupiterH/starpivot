@@ -160,3 +160,16 @@ input, select { font: inherit; color: inherit; }
 /* 离线（睡眠或关机）的设备：图片变灰，列表项变淡，读数是上次的 */
 .dev-img[data-state~=offline] { filter: grayscale(1); opacity: .55; }
 [data-part=device-item][data-state~=offline] { opacity: .6; }
+
+/* 剩余时间 */
+.battery-eta { margin-top: 4px; font-size: 13px; color: var(--ink); }
+
+/* 电量曲线：线条颜色跟随主题（--ink 放电、--accent 充电），预测用虚线 */
+.history { display: grid; gap: 4px; }
+.history-head, .history-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.history-svg { width: 100%; height: 90px; overflow: visible; }
+.history-grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.history-now { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; }
+.history-line { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.history-line.charging { stroke: var(--accent); }
+.history-line.forecast { stroke: var(--muted); stroke-dasharray: 5 4; }
