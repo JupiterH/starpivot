@@ -1,6 +1,6 @@
 # 主题接口 v1
 
-> 状态：已实现（2026-12-02）。内置主题「拼贴」「素白」和示例主题 `examples/themes/night-show` 都按这份接口写。
+> 状态：已实现（2026-12-02）。内置主题「素白」和示例主题 `examples/themes/night-show` 都按这份接口写。
 
 ## 目标
 
@@ -88,6 +88,7 @@ my-theme/
 | `--ok` / `--warn` / `--bad` | 自动派生 | 电量正常 / 偏低 / 很低的颜色（默认 ink / palette-2 / palette-4） |
 | `--device-color` | 已不再设置 | 原来由列表布局设置；用到的话请写回退值，如 `var(--device-color, var(--accent))` |
 | `--glow` | 程序设置 | 设备图上的灯光颜色（`[data-part=device-image]` 上） |
+| `--titlebar-h` | 程序设置 | Windows 自绘标题栏的高度（没有时为 0）。主题让元素贴窗口顶部时要留出这段，标题栏本身是 `[data-part=titlebar]`，按钮是 `[data-part=window-button]` |
 
 ### 结构钩子
 
@@ -95,7 +96,7 @@ my-theme/
 
 **页面**：`app`（页面的根）、`backdrop`（背景层，放装饰用）、`header`、`logo`、`empty`（没有设备）、`toast`、`theme-picker`
 
-**设备**：`device-list`、`device-item`、`device-image`（内含 `img`，或没有图时的 `svg`）、`battery`、`meter`（电平表式电量）、`info`、`card`（小卡片）
+**设备**：`device-list`、`device-item`、`device-image`（内含 `img`，或没有图时的 `svg`）、`battery`、`meter`（电平表式电量）、`info`、`card`（小卡片）、`device-name`（设备大标题）、`rename`（标题旁的改名按钮）
 
 **设置**：`panel`（设置区域）、`tabs`、`tab`、`segmented`、`option`、`button`、`slider`、`swatches`、`notice`、`overview`、`lighting`、`performance`、`gamepad`、`bindings`、`bind-row`、`bind-editor`、`keyboard`、`key`、`knob`
 
