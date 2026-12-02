@@ -2,7 +2,7 @@
 import { h, put, toast } from "./dom.js";
 import { pct, pctText, typeText, isLow, ageText, etaText } from "./model.js";
 import { NJ98 } from "./keyboards/nj98.js";
-import { hasCustomImage } from "./images.js";
+import { hasCustomImage, hasCustomModel } from "./images.js";
 
 const KEYBOARD_LAYOUTS = { nj98: NJ98 };
 
@@ -72,6 +72,15 @@ export function imageControls(d, ctx) {
   return h("div.row", { part: "image-controls" }, input,
     h("button.btn.small", { part: "button", onclick: () => input.click() }, hasCustomImage(d) ? "换一张图片" : "给它换张图片"),
     hasCustomImage(d) ? h("button.btn.small", { part: "button", onclick: () => ctx.clearImage(d) }, "恢复默认图片") : null);
+}
+
+/** 「选 3D 模型」和「恢复内置模型」按钮（.glb，按设备保存）。 */
+export function modelControls(d, ctx) {
+  const input = h("input", { type: "file", accept: ".glb,model/gltf-binary", hidden: true,
+    onchange: (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) ctx.pickModel(d, f); } });
+  return h("div.row", { part: "model-controls" }, input,
+    h("button.btn.small", { part: "button", onclick: () => input.click() }, hasCustomModel(d) ? "换一个 3D 模型" : "选 3D 模型（.glb）"),
+    hasCustomModel(d) ? h("button.btn.small", { part: "button", onclick: () => ctx.clearModel(d) }, "恢复内置模型") : null);
 }
 
 // ---------- 电量曲线 ----------
@@ -354,6 +363,6 @@ export function sectionBody(d, sec, ctx) {
     case "pad": return pad(d, ctx);
     case "keys": return keys(d, ctx);
     default: return h("div.stack", { part: "overview" }, battery(d), historyChart(d, ctx), info(d), d.note ? h("p.notice", { part: "notice" }, d.note) : null,
-      h("div.field", { part: "personalize" }, h("span.field-label", {}, "名字和图片"), nameControls(d, ctx), imageControls(d, ctx)));
+      h("div.field", { part: "personalize" }, h("span.field-label", {}, "名字、图片和 3D 模型"), nameControls(d, ctx), imageControls(d, ctx), modelControls(d, ctx)));
   }
 }
