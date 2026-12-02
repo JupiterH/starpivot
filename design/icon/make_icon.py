@@ -97,10 +97,9 @@ def make(name):
     img.alpha_composite(glow)
     img.alpha_composite(art)
 
-    # 中心四角星：主星 + 斜 45° 的小副星，形成"枢"的十字光芒（v2：215 → 195，离轨道留出呼吸空间）
+    # 中心四角星：只要主星（v2：215 → 195，离轨道留出呼吸空间；v3：去掉了斜 45° 的小副星，曲面上的四个小尖角没了）
     star = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     sd = ImageDraw.Draw(star)
-    sd.polygon(sparkle(cx, cy, 108 * S, p=3.0, rot=math.pi / 4), fill=hex2rgb(c["star"], 140))
     sd.polygon(sparkle(cx, cy, 195 * S, p=3.4), fill=hex2rgb(c["star"]))
     sd.ellipse([cx - 16 * S, cy - 16 * S, cx + 16 * S, cy + 16 * S], fill=(255, 255, 255, 240))
     img.alpha_composite(star)
