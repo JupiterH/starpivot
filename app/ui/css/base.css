@@ -92,7 +92,9 @@ input, select { font: inherit; color: inherit; }
 .battery { display: grid; gap: 6px; }
 .battery-num { font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; }
 .bolt { font-size: .6em; margin-left: 4px; vertical-align: middle; }
-.battery-bar { height: 10px; border-radius: 99px; background: var(--paper-2); overflow: hidden; }
+/* 电量条外面一圈细边框（隔 1px），空的那段在白底上也看得出电量条有多长 */
+.battery-bar { height: 10px; border-radius: 99px; background: var(--paper-2); overflow: hidden;
+  outline: 1px solid color-mix(in srgb, var(--ink) 45%, transparent); outline-offset: 1px; }
 .battery-fill { height: 100%; border-radius: inherit; background: var(--ok); transition: width .6s cubic-bezier(.2, .8, .2, 1); }
 .battery[data-level=low] .battery-fill { background: var(--warn); }
 .battery[data-level=critical] .battery-fill { background: var(--bad); }

@@ -42,7 +42,7 @@ export function fromBackend(r, host) {
       charging: b.state === "Charging",
       full: b.state === "Full",
       mv: b.millivolts ?? null,
-      // 由电压换算的百分比只是估计，显示时加「≈」
+      // 由电压换算的百分比只是估计：数值照常显示，概览的电量说明里注明「按电压估算」
       approx: b.millivolts != null,
     } : null,
     dpi: r.dpi && (choices.Range || choices.List?.length) ? {
@@ -65,7 +65,8 @@ export function fromBackend(r, host) {
 export const pct = (d) => (d.battery ? d.battery.pct ?? [5, 15, 35, 65, 100][d.battery.level ?? 0] : 0);
 export const pctText = (d) => {
   if (!d.battery) return d.online === false ? "离线" : "—";
-  const t = d.battery.pct != null ? `${d.battery.approx ? "≈" : ""}${d.battery.pct}%` : ["空", "很低", "低", "中", "高"][d.battery.level ?? 0];
+  // 按电压估算的电量也直接标数值，不加「≈」；是不是估算在概览的电量说明里写（「按电压估算」）
+  const t = d.battery.pct != null ? `${d.battery.pct}%` : ["空", "很低", "低", "中", "高"][d.battery.level ?? 0];
   return d.online === false ? `${t} · 离线` : t;
 };
 /** 电量低：有百分比按 ≤20% 算；只报档位的设备，档位是「低」或「很低」就算。 */
