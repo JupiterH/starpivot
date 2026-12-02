@@ -378,7 +378,8 @@ function frame(v, type) {
   const halfW = v.spin ? rXZ : size.x / 2;
   const halfD = v.spin ? rXZ : size.z / 2;
   // 鼠标默认从正前方稍高处看（前方是 -z），左右键、滚轮一眼看全
-  const dir = type === "keyboard" ? new THREE.Vector3(0, 1.0, 1.4) : type === "headset" ? new THREE.Vector3(0.9, 0.35, 1.3)
+  // 键盘从正前方高处往下看（约 62°），键帽一排排看得清，不像原来那样斜着看到侧面
+  const dir = type === "keyboard" ? new THREE.Vector3(0, 1.9, 1) : type === "headset" ? new THREE.Vector3(0.9, 0.35, 1.3)
     : type === "mouse" ? new THREE.Vector3(0, 0.8, -1) : new THREE.Vector3(1.2, 0.9, 1.5);
   dir.normalize();
   const elev = Math.asin(dir.y);

@@ -4,7 +4,8 @@ import * as api from "./api.js";
 import { setThemeImages } from "./images.js";
 
 export const API_VERSION = 1;
-const BUILTIN = ["band", "plain"];
+// 内置只有「素白」。原来的「拼贴」（band）已删除，存过它的偏好会自动回到第一个主题。
+const BUILTIN = ["plain"];
 
 /** 清单里的 tokens → CSS 变量名。 */
 const TOKEN_VARS = {

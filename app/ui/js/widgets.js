@@ -194,7 +194,7 @@ export function meter(d, n = 12) {
 }
 
 export function info(d) {
-  const rows = [["类型", typeText[d.type]], ["品牌", d.brand], ["连接", d.conn], ["这台电脑", d.host],
+  const rows = [["类型", typeText[d.type]], ["品牌", d.brand], ["连接", d.conn],
     d.rate ? ["回报率", d.rate.current + " Hz"] : null, d.dpi ? ["DPI", d.dpi.current] : null,
     d.source ? ["读数来源", d.source] : null];
   return h("dl.info", { part: "info" }, rows.filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))));
@@ -300,15 +300,22 @@ export function performance(d, ctx) {
   const box = h("div.stack", { part: "performance" });
   if (d.dpi) {
     const D = d.dpi;
-    const val = h("b.big-num", {}, D.current);
     const presets = (D.list ?? [400, 800, 1200, 1600, 3200, 6400].filter((v) => v >= D.min && v <= D.max));
-    const commit = (v) => { D.current = v; val.textContent = v; ctx.setDpi(d, v); };
-    box.append(h("div.field", {},
-      h("div.row.spread", {}, h("span.field-label", {}, "DPI"), val),
-      D.list
-        ? seg(D.list.map((v) => [v, String(v)]), D.current, commit)
-        : [slider("拖动调节", { min: D.min, max: Math.min(D.max, 12800), step: D.step ?? 50, value: D.current, onInput: (v) => (val.textContent = v), onCommit: commit }),
-           h("div.row.wrap", {}, presets.map((p) => h("button.btn.small", { part: "button", state: p === D.current ? "selected" : null, onclick: () => commit(p) }, p)))]));
+    const field = h("div.field");
+    // 改了 DPI 就整块重画：数字、滑块位置、预设按钮的选中状态一起跟着变
+    //（原来只改了数字，演示模式和设备还没回读时，按钮和滑块停在旧值上）
+    const draw = () => {
+      const val = h("b.big-num", {}, D.current);
+      put(field,
+        h("div.row.spread", {}, h("span.field-label", {}, "DPI"), val),
+        D.list
+          ? seg(D.list.map((v) => [v, String(v)]), D.current, commit)
+          : [slider("拖动调节", { min: D.min, max: Math.min(D.max, 12800), step: D.step ?? 50, value: D.current, onInput: (v) => (val.textContent = v), onCommit: commit }),
+             h("div.row.wrap", {}, presets.map((p) => h("button.btn.small", { part: "button", state: p === D.current ? "selected" : null, onclick: () => commit(p) }, p)))]);
+    };
+    const commit = (v) => { D.current = v; ctx.setDpi(d, v); draw(); };
+    draw();
+    box.append(field);
   }
   // 回报率只在能改时给选项（罗技鼠标在板载配置模式下由鼠标里存的配置决定，写了会被拒绝）；当前值在「概览」里
   if (d.rate?.writable) {

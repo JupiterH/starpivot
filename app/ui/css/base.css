@@ -90,8 +90,9 @@ input, select { font: inherit; color: inherit; }
 
 /* 电量 */
 .battery { display: grid; gap: 6px; }
-.battery-num { font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; }
-.bolt { font-size: .6em; margin-left: 4px; vertical-align: middle; }
+/* 数字和充电图标放在一行里按中线对齐（原来 vertical-align 在网格里对不齐，图标偏下） */
+.battery-num { display: flex; align-items: center; gap: .15em; font: 800 30px/1 var(--display); font-variant-numeric: tabular-nums; }
+.bolt { font-size: .6em; line-height: 1; }
 /* 电量条外面一圈细边框（隔 1px），空的那段在白底上也看得出电量条有多长 */
 .battery-bar { height: 10px; border-radius: 99px; background: var(--paper-2); overflow: hidden;
   outline: 1px solid color-mix(in srgb, var(--ink) 45%, transparent); outline-offset: 1px; }

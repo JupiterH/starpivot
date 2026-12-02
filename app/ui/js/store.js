@@ -3,7 +3,7 @@
 const KEY = "periph.prefs.v1";
 
 const defaults = {
-  theme: "band",
+  theme: "plain",
   demo: false,
   display: "3d",      // 主设备图："3d" 或 "image"
   autoRotate: false,  // 3D 时自动慢慢旋转（默认不转，在「外观」里勾选）
