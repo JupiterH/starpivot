@@ -4,6 +4,9 @@
 像一个小星座围着枢纽转。按 macOS 图标规格：1024 画布、824 的圆角方形主体。
 
 用法：python3 make_icon.py [方案]   方案为 night / dawn / paper，不写则全部生成并拼对比图。
+
+生成的 icon-*.png 就是设计稿；app/src-tauri/icons/icon.png 用的是 dawn 方案（512px），
+改完配色后在 app/src-tauri 下跑一次 `cargo tauri icon`，刷新 icon.icns 和各尺寸 PNG/ICO。
 """
 import math
 import sys
@@ -18,13 +21,13 @@ N = 1024 * S
 SCHEMES = {
     # 深夜蓝底：最像"星空"
     "night": dict(bg=("#2c2f4a", "#1b1c2e"), ring="#e9e4f5", line="#e9e4f5", star="#f4a8c8", glow="#f4a8c8",
-                  sats=["#ffd36e", "#8fc1ff", "#7fdcc4", "#e9e4f5", "#ffd36e"]),
+                  sats=["#ffd36e", "#8fc1ff", "#7fdcc4", "#f27d7d", "#c9b8ff"]),
     # 晨曦渐变：浅色，粉只在中心
     "dawn": dict(bg=("#fdf6ef", "#e9e7f6"), ring="#3a3a55", line="#3a3a55", star="#ec8fb8", glow="#f6b7d2",
-                 sats=["#e6b84c", "#5b8def", "#4fb39a", "#3a3a55", "#e6b84c"]),
+                 sats=["#e6b84c", "#5b8def", "#4fb39a", "#df5a5e", "#8b7cf0"]),
     # 米白纸张：和内置主题配色一致
     "paper": dict(bg=("#f7f2e8", "#efe7d8"), ring="#2a2930", line="#2a2930", star="#ec9bbd", glow="#ec9bbd",
-                  sats=["#f2c84b", "#4f8fd1", "#5fae9e", "#df5a5e", "#f2c84b"]),
+                  sats=["#f2c84b", "#4f8fd1", "#5fae9e", "#df5a5e", "#8b7cf0"]),
 }
 
 
@@ -71,14 +74,8 @@ def make(name):
     art = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     d = ImageDraw.Draw(art)
     R = 268 * S  # 轨道半径
-    # 轨道：一整圈细线 + 外面一圈更淡的虚线
+    # 轨道：一整圈细线（v2：删掉了外面那圈虚线环，小尺寸下它是噪点）
     d.ellipse([cx - R, cy - R, cx + R, cy + R], outline=hex2rgb(c["ring"], 210), width=7 * S)
-    R2 = 330 * S
-    for i in range(48):
-        if i % 2:
-            continue
-        a0 = 360 * i / 48
-        d.arc([cx - R2, cy - R2, cx + R2, cy + R2], a0, a0 + 360 / 48 * 0.9, fill=hex2rgb(c["ring"], 90), width=4 * S)
 
     # 轨道上的小星（设备），连线指向中心
     angles = [-62, 22, 96, 158, 232]
@@ -93,18 +90,18 @@ def make(name):
         d.line([x0, y0, x1, y1], fill=hex2rgb(c["line"], 140), width=5 * S)
         d.ellipse([x - sz * S, y - sz * S, x + sz * S, y + sz * S], fill=hex2rgb(col), outline=hex2rgb(c["ring"]), width=5 * S)
 
-    # 中心四角星的光晕
+    # 中心四角星的光晕（v2：透明度 150 → 120，星尖不再把粉洇到轨道上）
     glow = Image.new("RGBA", (N, N), hex2rgb(c["glow"], 0))  # 透明部分也用光晕色，模糊时不发灰
-    ImageDraw.Draw(glow).ellipse([cx - 190 * S, cy - 190 * S, cx + 190 * S, cy + 190 * S], fill=hex2rgb(c["glow"], 150))
+    ImageDraw.Draw(glow).ellipse([cx - 190 * S, cy - 190 * S, cx + 190 * S, cy + 190 * S], fill=hex2rgb(c["glow"], 120))
     glow = glow.filter(ImageFilter.GaussianBlur(70 * S))
     img.alpha_composite(glow)
     img.alpha_composite(art)
 
-    # 中心四角星：主星 + 斜 45° 的小副星，形成"枢"的十字光芒
+    # 中心四角星：主星 + 斜 45° 的小副星，形成"枢"的十字光芒（v2：215 → 195，离轨道留出呼吸空间）
     star = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     sd = ImageDraw.Draw(star)
-    sd.polygon(sparkle(cx, cy, 120 * S, p=3.0, rot=math.pi / 4), fill=hex2rgb(c["star"], 140))
-    sd.polygon(sparkle(cx, cy, 215 * S, p=3.4), fill=hex2rgb(c["star"]))
+    sd.polygon(sparkle(cx, cy, 108 * S, p=3.0, rot=math.pi / 4), fill=hex2rgb(c["star"], 140))
+    sd.polygon(sparkle(cx, cy, 195 * S, p=3.4), fill=hex2rgb(c["star"]))
     sd.ellipse([cx - 16 * S, cy - 16 * S, cx + 16 * S, cy + 16 * S], fill=(255, 255, 255, 240))
     img.alpha_composite(star)
 
@@ -112,6 +109,8 @@ def make(name):
     edge = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     pad = 100 * S
     ImageDraw.Draw(edge).rounded_rectangle([pad, pad, N - pad, N - pad], radius=185 * S, outline=(255, 255, 255, 40), width=4 * S)
+    # v2：再描一圈很淡的深色边，浅色底在浅色背景上也有边（深色方案上几乎看不见）
+    ImageDraw.Draw(edge).rounded_rectangle([pad, pad, N - pad, N - pad], radius=185 * S, outline=(30, 30, 60, 32), width=2 * S)
     img.alpha_composite(edge)
 
     out = img.resize((1024, 1024), Image.LANCZOS)
@@ -120,9 +119,48 @@ def make(name):
     return out
 
 
+def make_tray():
+    """菜单栏 / 托盘用的单色模板图标：四角星 + 轨道圈 + 连线 + 卫星小圆，纯黑，系统按深浅菜单栏自己上色。
+
+    用法：macOS 上 TrayIconBuilder 配 .icon_as_template(true)；Windows 托盘直接用这个当 16px 图标。
+    v2：轨道圈更细（22 → 12），加了连线和卫星小圆；线和圆都比主图标粗一档，不然小尺寸下看不见。
+    """
+    cx = cy = N / 2
+    img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    black = (0, 0, 0, 255)
+    R = 300 * S
+    d.ellipse([cx - R, cy - R, cx + R, cy + R], outline=black, width=12 * S)
+
+    # 卫星小圆和连线：角度、大小和主图标一致，线宽加粗到 10*S
+    angles = [-62, 22, 96, 158, 232]
+    sizes = [30, 24, 34, 22, 26]
+    for ang, sz in zip(angles, sizes):
+        t = math.radians(ang)
+        x, y = cx + R * math.cos(t), cy + R * math.sin(t)
+        gap0, gap1 = (sz + 12) * S, 140 * S
+        x0, y0 = x - gap0 * math.cos(t), y - gap0 * math.sin(t)
+        x1, y1 = cx + gap1 * math.cos(t), cy + gap1 * math.sin(t)
+        d.line([x0, y0, x1, y1], fill=black, width=10 * S)
+        d.ellipse([x - sz * S, y - sz * S, x + sz * S, y + sz * S], fill=black)
+
+    # 中心四角星：只要主星（v3：去掉了斜 45° 的小副星，曲面上的四个小尖角没了，星星更干净）
+    d.polygon(sparkle(cx, cy, 250 * S, p=3.4), fill=black)
+    # 中心挖一个透明小圆，星星在深色菜单栏上也有层次
+    hole = Image.new("L", (N, N), 0)
+    ImageDraw.Draw(hole).ellipse([cx - 22 * S, cy - 22 * S, cx + 22 * S, cy + 22 * S], fill=255)
+    img.putalpha(Image.composite(Image.new("L", (N, N), 0), img.split()[3], hole))
+    out = img.resize((1024, 1024), Image.LANCZOS)
+    path = OUT / "icon-tray-template.png"
+    out.save(path)
+    return out
+
+
 if __name__ == "__main__":
     names = sys.argv[1:] or list(SCHEMES)
     imgs = [make(n) for n in names]
+    make_tray()
+    print("icon-tray-template.png")
     if len(imgs) > 1:
         # 对比图：每个方案一列，上面大图，下面 64/32/16 像素的小图（检查小尺寸是否认得出）
         W = 420

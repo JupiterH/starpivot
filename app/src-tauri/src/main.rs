@@ -399,8 +399,18 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &refresh_item, &quit])?;
 
-            TrayIconBuilder::with_id(TRAY_ID)
-                .icon(app.default_window_icon().unwrap().clone())
+            // 托盘用单色模板图标（icons/icon-tray-template.png，编译时嵌进去），
+            // 不再用默认窗口图标的彩色 dawn 图；macOS 上设为 template，系统按深浅菜单栏自动上色。
+            let tray_icon = tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/icon-tray-template.png"
+            ))
+            .expect("托盘模板图标加载失败");
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID).icon(tray_icon);
+            #[cfg(target_os = "macos")]
+            {
+                tray_builder = tray_builder.icon_as_template(true);
+            }
+            tray_builder
                 .tooltip("星枢")
                 .menu(&menu)
                 .show_menu_on_left_click(false)

@@ -4,7 +4,7 @@
   "name": "拼贴",
   "author": "Starpivot",
   "version": "1.0.0",
-  "license": "GPL-3.0-or-later",
+  "license": "AGPL-3.0-or-later",
   "description": "米白纸张、深墨线条，少量彩色点缀，手工拼贴风",
   "css": "theme.css",
   "tokens": {

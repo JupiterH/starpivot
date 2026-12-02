@@ -4,7 +4,7 @@
   "name": "素白",
   "author": "Starpivot",
   "version": "1.0.0",
-  "license": "GPL-3.0-or-later",
+  "license": "AGPL-3.0-or-later",
   "description": "只用配色、不加装饰的简洁主题，也是「只写 tokens 就能做主题」的示例",
   "tokens": {
     "paper": "#f4f5f7",
