@@ -18,6 +18,11 @@ export function demoDevices(host) {
       buttons: [...MOUSE_BUTTONS, "滚轮左倾", "滚轮右倾"], demo: true,
     },
     {
+      key: "demo:gpx2", model: "logitech:pro-x-2-lightspeed", type: "headset", brand: "Logitech", name: "PRO X 2 LIGHTSPEED", nick: "小耳",
+      conn: "无线接收器", host, online: false, source: "HID++（演示：耳机关机时显示上次的读数）",
+      battery: { pct: 72, charging: false, mv: 3920 }, dpi: null, rate: null, lighting: null, buttons: [], demo: true,
+    },
+    {
       key: "demo:xbox", model: "microsoft:xbox-wireless", type: "pad", brand: "Microsoft", name: "Xbox 无线控制器", nick: "雪球",
       conn: "蓝牙", host, battery: { pct: 80, charging: false }, dpi: null, rate: null, lighting: null,
       rumble: { left: 60, right: 60, triggers: 40 }, sticks: { deadzone: 8 },

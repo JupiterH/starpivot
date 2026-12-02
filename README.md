@@ -12,7 +12,8 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 ## 功能
 
 - **电量一览**：Mac 菜单栏直接显示各设备电量，Windows 托盘悬停可看；每 5 分钟自动刷新。
-- **罗技设备**（HID++ 2.0，接收器 / 蓝牙 / USB）：电量、DPI、回报率、灯光（常亮 / 呼吸 / 彩虹循环）。
+- **罗技设备**（HID++ 2.0，Unifying / Bolt / LIGHTSPEED 接收器、蓝牙、USB、G 系列耳机）：电量、DPI、回报率、灯光（常亮 / 呼吸 / 彩虹循环）。设备睡着时保留上次读数并显示为灰色。
+- **更多品牌**：索尼 DualSense / DUALSHOCK 4 手柄电量；macOS 上系统能读到电量的蓝牙设备；以及用 JSON 数据描述的设备（内置 13 份、88 个型号，用户也可以自己加），见 [docs/DEVICES.md](docs/DEVICES.md)。
 - **外观 = 布局 × 主题**：三种布局（视觉小说、角色选择、演出歌单）任意搭配主题；第三方主题只用 JSON + CSS + 图片，不能带脚本。见 [docs/THEMES.md](docs/THEMES.md)。
 - **单键改色编辑器**：按键位数据画出键盘，点击或拖动给单个键上色（目前在演示模式里，用 Keydous NJ98 的键位）。
 
@@ -23,15 +24,20 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 | 设备 | 状态 |
 |---|---|
 | 罗技 HID++ 2.0 鼠标（如 G Pro Wireless、M650） | 协议已实现，编解码有单元测试；**还没在真机上完整验证** |
+| 罗技 G 系列耳机、0xC54F 直通接收器 | 按 Solaar / HeadsetControl 的资料实现，**未实机验证** |
+| 索尼 DualSense / DUALSHOCK 4 | 按 Linux 内核 hid-playstation 的报告格式实现（只听不发），**未实机验证** |
+| JSON 数据描述的设备（容源、Lofree、雷蛇黑鲨 V3 Pro 等 88 个型号） | 数据来自 myfinder-device-battery，原项目标为 C 级（待实机验证） |
+| macOS 系统蓝牙电量 | 已实现，没有实机验证 |
 | Xbox 无线控制器、Switch Pro 手柄 | 只有界面（演示模式），后端未实现 |
 | Keydous NJ98 | 只有界面（演示模式），协议待接入 |
 | 改键 | 只有界面（演示模式） |
 
-使用前请退出 G HUB 和 Logi Options+，它们会和本程序抢设备。
+两个参考项目都和 G HUB、Logi Options+ 同时读电量（每个请求带轮换的软件 ID，不会认错对方的回包），星枢也照此实现，但还没在真机上验证；读不到时先退出它们再刷新。改 DPI、灯光时最好先退出它们，否则可能被它们改回去。
 
 ## 目录
 
 - `crates/hidpp`：罗技 HID++ 协议库（`cargo test -p hidpp`）
+- `crates/periph`：多品牌设备层：设备模型、驱动链、JSON 设备数据（`cargo test -p periph`），见 [docs/DEVICES.md](docs/DEVICES.md)
 - `crates/periph-cli`：命令行工具，用来在真机上验证协议
 - `app/`：Tauri 桌面程序（`app/ui` 前端，`app/src-tauri` 后端）
 - `docs/THEMES.md`：主题接口；`examples/themes/`：示例主题
@@ -58,6 +64,7 @@ npx tauri build --bundles app   # macOS 只生成 .app
 
 ```bash
 cargo run -p periph-cli -- list
+cargo run -p periph-cli -- families          # 列出内置和自定义的设备数据
 cargo run -p periph-cli -- dpi 1600 --name pro
 cargo run -p periph-cli -- led static ff0000
 cargo run -p periph-cli -- led breathe 00ff00 4000
@@ -70,5 +77,7 @@ cargo run -p periph-cli -- led off
 [AGPL-3.0-or-later](LICENSE)。你可以自由使用、修改和再发布；再发布修改版时必须同样以 AGPL-3.0 开源并附上源代码；如果把修改版作为网络服务提供给他人使用，也必须向使用者提供源代码。
 
 - 罗技 HID++ 部分参考了 [Solaar](https://github.com/pwr-Solaar/Solaar)（GPL-2.0-or-later）和 [libratbag](https://github.com/libratbag/libratbag)（MIT）的公开资料，代码为自行编写。
+- 多品牌架构参考了 [myfinder-device-battery](https://github.com/wushuai0802/myfinder-device-battery)（AGPL-3.0）和 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)（GPL-3.0）的做法，代码为自行编写；`crates/periph/devices/` 里的设备数据取自 myfinder-device-battery，来源见该目录的 README。
+- 手柄报告格式参考 Linux 内核 `drivers/hid/hid-playstation.c`（GPL-2.0）的公开资料，代码为自行编写。
 - 主题包是数据而非程序，作者可以为自己的主题选择任意许可证（建议 CC-BY-4.0），在 `theme.json` 的 `license` 字段注明。
 - 厂商产品图版权归各厂商，不随本仓库分发。

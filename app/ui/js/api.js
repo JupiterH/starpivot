@@ -10,6 +10,8 @@ export const setRate = (key, hz) => call("set_report_rate", { key, hz });
 export const setEffect = (key, effect) => call("set_effect", { key, effect });
 export const listUserThemes = () => call("list_user_themes").then((r) => r ?? []);
 export const openThemesDir = () => call("open_themes_dir");
+export const openDevicesDir = () => call("open_devices_dir");
+export const deviceDataProblems = () => call("device_data_problems").then((r) => r ?? []);
 export const hostOs = () => call("host_os").then((r) => r ?? (navigator.platform.includes("Mac") ? "Mac" : "Windows"));
 
 /** 主题包里的本地文件 → 可在页面中加载的地址（asset 协议）。 */

@@ -1,13 +1,13 @@
 // 布局「演出歌单」：左边像演出歌单一样编号列出设备，右边是"成员介绍"和设置。
 import { h } from "../dom.js";
-import { pct, pctText, typeText } from "../model.js";
+import { pct, pctText, typeText, isLow } from "../model.js";
 import { deviceImage } from "../images.js";
 import { emptyState, colorOf, tabs } from "./common.js";
 
 export function render(root, ctx) {
   const devs = ctx.devices;
   const avg = devs.length ? Math.round(devs.reduce((s, x) => s + pct(x), 0) / devs.length) : 0;
-  const low = devs.filter((x) => pct(x) <= 20);
+  const low = devs.filter((x) => x.online !== false && isLow(x));
   const d = ctx.selected ?? devs[0];
 
   const head = h("header.set-head", { part: "header" },
@@ -27,7 +27,7 @@ export function render(root, ctx) {
     head,
     h("main.set-main", {},
       h("ol.set-list", { part: "device-list" }, devs.map((x, k) =>
-        h("li", {}, h("button.set-song", { part: "device-item", state: [x === d && "selected", pct(x) <= 20 && "low-battery"],
+        h("li", {}, h("button.set-song", { part: "device-item", state: [x === d && "selected", isLow(x) && "low-battery", x.online === false && "offline"],
           style: { "--device-color": colorOf(ctx, x) }, onclick: () => ctx.select(x) },
           h("span.set-no", {}, String(k + 1).padStart(2, "0")),
           h("span.set-chip"),

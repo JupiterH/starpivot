@@ -4,12 +4,45 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::battery::{self, Battery};
-use crate::codec::{parse_reply, Reply, Request, SW_ID};
+use crate::codec::{next_sw_id, parse_register_reply, parse_reply, register_request, Reply, Request};
 use crate::dpi::{self, DpiChoices};
 use crate::led::{self, Effect, ZoneEffect};
 
 pub const FEATURE_ROOT: u16 = 0x0000;
+pub const FEATURE_DEVICE_INFO: u16 = 0x0003;
 pub const FEATURE_DEVICE_NAME: u16 = 0x0005;
+
+// HID++ 错误码（Solaar hidpp10_constants.py ErrorCode）
+/// 这个槽位没有配对设备。
+pub const ERR_UNKNOWN_DEVICE: u8 = 0x08;
+/// 已配对，但设备关机或不在范围内。
+pub const ERR_RESOURCE: u8 = 0x09;
+pub const ERR_CONNECT_FAIL: u8 = 0x04;
+/// "invalid sub id"：对方只会 HID++ 1.0。
+pub const ERR_INVALID_SUBID: u8 = 0x01;
+
+/// 第一次 ping 一个槽位时等多久。睡着的无线设备第一次回应要 0.5 秒以上，
+/// Solaar 最多等 4 秒；这里取 2 秒（myfinder 同值）。
+pub const PING_TIMEOUT_FIRST: Duration = Duration::from_millis(2000);
+/// 已知在睡觉的槽位只短试一下，避免每轮都白等 2 秒。
+pub const PING_TIMEOUT_ASLEEP: Duration = Duration::from_millis(500);
+
+/// 一次 ping 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// 在线，支持 HID++ 2.0，带协议版本。
+    Online(u8, u8),
+    /// 没有回应：已配对但在睡觉（睡着的设备完全不回包）。
+    Silent,
+    /// 接收器回报：已配对，但关机或不在范围内。
+    Unreachable,
+    /// 槽位是空的。
+    Empty,
+    /// 只会 HID++ 1.0 的老设备。
+    Legacy,
+    /// 其他错误码。
+    Other(u8),
+}
 pub const FEATURE_REPORT_RATE: u16 = 0x8060;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -17,6 +50,7 @@ pub const FEATURE_REPORT_RATE: u16 = 0x8060;
 pub enum DeviceKind {
     Mouse,
     Keyboard,
+    Headset,
     Other,
 }
 
@@ -63,13 +97,24 @@ impl<'t, T: Transport> Device<'t, T> {
         Self { transport, index, features: HashMap::new() }
     }
 
+    /// 带上之前查到的功能索引表，省掉重复查询。设备换了（unit id 变了）时调用方要丢弃缓存。
+    pub fn with_features(transport: &'t T, index: u8, features: HashMap<u16, u8>) -> Self {
+        Self { transport, index, features }
+    }
+
+    /// 已查到的功能索引表，留给下次 [`Device::with_features`] 用。
+    pub fn into_features(self) -> HashMap<u16, u8> {
+        self.features
+    }
+
     pub fn request(&self, feature_index: u8, function: u8, params: &[u8]) -> Result<Vec<u8>> {
         self.request_timeout(feature_index, function, params, Duration::from_millis(1500))
     }
 
     fn request_timeout(&self, feature_index: u8, function: u8, params: &[u8], timeout: Duration) -> Result<Vec<u8>> {
         let req = Request::new(self.index, feature_index, function, params);
-        let bytes = if self.transport.long_only() { req.to_bytes_long(SW_ID) } else { req.to_bytes(SW_ID) };
+        let sw_id = next_sw_id();
+        let bytes = if self.transport.long_only() { req.to_bytes_long(sw_id) } else { req.to_bytes(sw_id) };
         self.transport.write(&bytes)?;
         let deadline = Instant::now() + timeout;
         loop {
@@ -78,7 +123,7 @@ impl<'t, T: Transport> Device<'t, T> {
                 return Err(Error::Timeout);
             }
             if let Some(raw) = self.transport.read(left)? {
-                match parse_reply(&req, SW_ID, &raw) {
+                match parse_reply(&req, sw_id, &raw) {
                     Reply::Ok(p) => return Ok(p),
                     Reply::Error(e) => return Err(Error::Device(e)),
                     Reply::Unrelated => {}
@@ -89,8 +134,50 @@ impl<'t, T: Transport> Device<'t, T> {
 
     /// 根功能 ping：设备在线并支持 HID++ 2.0 时返回 (主版本, 次版本)。
     pub fn ping(&self) -> Result<(u8, u8)> {
-        let p = self.request_timeout(0, 1, &[0, 0, 0x5A], Duration::from_millis(600))?;
+        let p = self.request_timeout(0, 1, &[0, 0, 0x5A], PING_TIMEOUT_FIRST)?;
         Ok((p[0], p[1]))
+    }
+
+    /// ping 一次并按回应分类：在线、睡着、关机、空槽位、老协议。
+    pub fn probe(&self, timeout: Duration) -> Result<Presence> {
+        match self.request_timeout(0, 1, &[0, 0, 0x5A], timeout) {
+            Ok(p) => Ok(Presence::Online(p[0], p[1])),
+            Err(Error::Timeout) => Ok(Presence::Silent),
+            Err(Error::Device(ERR_UNKNOWN_DEVICE)) => Ok(Presence::Empty),
+            Err(Error::Device(ERR_RESOURCE | ERR_CONNECT_FAIL)) => Ok(Presence::Unreachable),
+            Err(Error::Device(ERR_INVALID_SUBID)) => Ok(Presence::Legacy),
+            Err(Error::Device(e)) => Ok(Presence::Other(e)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 读 HID++ 1.0 长寄存器（只用于接收器自己，设备索引 0xFF）。
+    pub fn read_long_register(&self, register: u8, params: [u8; 3]) -> Result<Vec<u8>> {
+        use crate::codec::SUB_GET_LONG_REGISTER as SUB;
+        self.transport.write(&register_request(self.index, SUB, register, params))?;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::Timeout);
+            }
+            if let Some(raw) = self.transport.read(left)? {
+                match parse_register_reply(self.index, SUB, register, &raw) {
+                    Reply::Ok(p) => return Ok(p),
+                    Reply::Error(e) => return Err(Error::Device(e)),
+                    Reply::Unrelated => {}
+                }
+            }
+        }
+    }
+
+    /// 设备的 unit id（0x0003 函数 0 的第 1..5 字节）。同一只设备换接收器、换线连都不变，
+    /// 用来区分两只同型号设备。读不到或全 0 时返回 None。
+    pub fn unit_id(&mut self) -> Result<Option<u32>> {
+        let fi = self.feature(FEATURE_DEVICE_INFO)?;
+        let p = self.request(fi, 0, &[])?;
+        let unit = u32::from_be_bytes([p[1], p[2], p[3], p[4]]);
+        Ok((unit != 0 && unit != u32::MAX).then_some(unit))
     }
 
     /// 查功能号在这台设备上的索引，结果会缓存。
@@ -98,11 +185,15 @@ impl<'t, T: Transport> Device<'t, T> {
         if id == FEATURE_ROOT {
             return Ok(0);
         }
-        if let Some(&i) = self.features.get(&id) {
-            return Ok(i);
+        // 缓存里的 0 表示查过、设备没有这个功能，不再重复查询
+        match self.features.get(&id) {
+            Some(0) => return Err(Error::Unsupported(id)),
+            Some(&i) => return Ok(i),
+            None => {}
         }
         let p = self.request(0, 0, &id.to_be_bytes())?;
         if p[0] == 0 {
+            self.features.insert(id, 0);
             return Err(Error::Unsupported(id));
         }
         self.features.insert(id, p[0]);
@@ -131,6 +222,7 @@ impl<'t, T: Transport> Device<'t, T> {
         Ok(match self.request(fi, 2, &[])?[0] {
             0x00 | 0x02 => DeviceKind::Keyboard,
             0x03 | 0x04 | 0x05 => DeviceKind::Mouse,
+            0x08 => DeviceKind::Headset,
             _ => DeviceKind::Other,
         })
     }
@@ -152,7 +244,7 @@ impl<'t, T: Transport> Device<'t, T> {
         Ok(())
     }
 
-    /// 依次尝试 0x1004、0x1000、0x1001 三种电池功能。
+    /// 依次尝试 0x1004、0x1000、0x1001、0x1F20（耳机）四种电池功能。
     pub fn battery(&mut self) -> Result<Battery> {
         if self.has(battery::FEATURE_UNIFIED_BATTERY) {
             let fi = self.feature(battery::FEATURE_UNIFIED_BATTERY)?;
@@ -162,8 +254,12 @@ impl<'t, T: Transport> Device<'t, T> {
             let fi = self.feature(battery::FEATURE_BATTERY_STATUS)?;
             return Ok(battery::decode_status(&self.request(fi, 0, &[])?));
         }
-        let fi = self.feature(battery::FEATURE_BATTERY_VOLTAGE)?;
-        Ok(battery::decode_voltage(&self.request(fi, 0, &[])?))
+        if self.has(battery::FEATURE_BATTERY_VOLTAGE) {
+            let fi = self.feature(battery::FEATURE_BATTERY_VOLTAGE)?;
+            return Ok(battery::decode_voltage(&self.request(fi, 0, &[])?));
+        }
+        let fi = self.feature(battery::FEATURE_ADC_MEASUREMENT)?;
+        battery::decode_adc(&self.request(fi, 0, &[])?).ok_or(Error::Unsupported(battery::FEATURE_ADC_MEASUREMENT))
     }
 
     /// (可选值, 当前 DPI, 默认 DPI)，只看第一个传感器。
@@ -204,6 +300,21 @@ impl<'t, T: Transport> Device<'t, T> {
             led::set_zone_effect_params(zone.zone, &zone.effects, effect).ok_or(Error::EffectUnsupported(zone.zone))?;
         self.request(fi, 8, &[0x01])?;
         self.request(fi, 3, &params)?;
+        Ok(())
+    }
+
+    /// 给全部灯区设同一个灯效：先检查每个区都支持，再切到软件控制，最后逐区设置。
+    /// 有任何一个区不支持就一条都不发，不会只改一半。
+    pub fn set_effect_all(&mut self, zones: &[LedZone], effect: &Effect) -> Result<()> {
+        let fi = self.feature(led::FEATURE_COLOR_LED_EFFECTS)?;
+        let params = zones
+            .iter()
+            .map(|z| led::set_zone_effect_params(z.zone, &z.effects, effect).ok_or(Error::EffectUnsupported(z.zone)))
+            .collect::<Result<Vec<_>>>()?;
+        self.request(fi, 8, &[0x01])?;
+        for p in params {
+            self.request(fi, 3, &p)?;
+        }
         Ok(())
     }
 }

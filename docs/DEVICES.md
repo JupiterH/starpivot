@@ -1,0 +1,142 @@
+# 设备支持是怎么做的
+
+星枢读设备分三层：
+
+| 层 | 位置 | 作用 |
+|---|---|---|
+| 协议库 | `crates/hidpp` | 罗技 HID++ 的报文编解码和 HID 通道，不关心界面 |
+| 设备层 | `crates/periph` | 统一的设备模型（`DeviceInfo`）、驱动链（`Driver`）和入口（`Hub`） |
+| 界面 | `app/` | 只和 `Hub` 打交道：`poll` 读一轮，`apply` 改设置 |
+
+这套结构参考了两个同类项目：
+
+- **BatteryHub**（Rust，Windows）：每轮枚举一次 HID 设备，把同一份列表交给一条驱动链，每个品牌一个驱动文件；枚举结果缓存复用，到时间或插拔后才重新枚举。
+- **myfinder-device-battery**（Python，Windows）：协议简单的设备不写代码，而是写一份经过严格校验的 JSON 数据（「方案族」），由一个通用解释器执行。它能支持上百款设备，主要靠这个办法。
+
+## 驱动链
+
+`crates/periph/src/drivers/`，按顺序执行：
+
+1. **logitech**：罗技 HID++。接收器先读配对寄存器（0xB5），只 ping 真正配对过的槽位；设备的 key 用 unit id（0x0003），换接收器、换线连都不变；设备睡着时保留上一次的读数，显示为灰色。
+2. **playstation**：索尼 DualSense / DUALSHOCK 4。只听手柄自己发来的输入报告，不向手柄发任何东西。
+3. **families**：JSON 数据描述的设备（见下文）。
+4. **system**：系统自己知道的电量（目前只有 macOS，读 `ioreg` 的 `BatteryPercent`）。只用来补漏：前面的驱动已经读到的同一设备（VID/PID 相同）不会重复显示。
+
+`Hub` 还负责：
+
+- 缓存 HID 设备列表，最长 10 分钟或手动刷新时才重新枚举；改设置时不重新枚举；
+- 一台设备这一轮没出现、但 10 分钟内还在过，就保留它的读数，标成离线；
+- 改设置时如果 HID 句柄失效（拔插过），重新枚举后再试一次。
+
+### 新增一个驱动
+
+协议复杂、或者要写设备（DPI、灯光）时，写一个驱动：
+
+1. 在 `crates/periph/src/drivers/` 新建一个模块，实现 `Driver`：`id()`、`poll()`，需要时实现 `apply()`；
+2. 在 `poll()` 里遍历 `ctx.api.device_list()`，按 VID/PID/用途页挑出自己的设备，读出来组装 `DeviceInfo`；
+3. 加进 `drivers::builtin()` 的列表；
+4. 解析报文的部分写成纯函数，并为它写单元测试（期望值来自公开资料，不要按自己的实现推算）。
+
+## 用 JSON 描述设备
+
+只读电量、协议是「发一条报文（或只听），在回包固定位置取一个字节」的设备，不用改代码。把 JSON 文件放进设备数据文件夹，重启星枢就会加载：
+
+- 程序里：「外观」→「打开设备数据文件夹」
+- macOS：`~/Library/Application Support/com.jupiterh.starpivot/devices/`
+- Windows：`%APPDATA%\com.jupiterh.starpivot\devices\`
+
+加载失败的文件会显示在「外观」面板里，并写明原因。命令行可以用 `PERIPH_DEVICES_DIR=<文件夹> cargo run -p periph-cli -- families` 检查。
+
+格式和 myfinder-device-battery 的 schema 1 相同，所以它的数据文件可以直接拿来用。一个例子（Lofree Flow Lite84，内置数据之一）：
+
+```json
+{
+  "schema": 1,
+  "id": "lofree_flow",
+  "name": "Lofree Flow Lite84 2.4G",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": { "project": "…", "url": "…", "license": "…", "evidence": "…" },
+  "devices": [
+    { "vendorId": "05AC", "productId": "024F", "name": "Lofree Flow Lite84", "productString": "2.4G Wireless Receiver" }
+  ],
+  "interface": 1,
+  "collections": [{ "usagePage": "FF02", "usage": "0002" }],
+  "reports": {
+    "input":  { "id": "08", "length": 17 },
+    "output": { "id": "08", "length": 17 }
+  },
+  "reads": [
+    {
+      "name": "battery",
+      "transport": "output",
+      "request": "08 04 00 00 00 80 00 00 00 00 00 00 00 00 00 00 C9",
+      "timeoutMs": 800,
+      "reply": {
+        "length": 17,
+        "match": [{ "at": 0, "eq": "08" }, { "at": 1, "eq": "04" }],
+        "checksum": { "sum": [0, 17], "equals": "55" },
+        "percent": { "at": 6, "min": 1, "max": 100 },
+        "charging": { "at": 7, "eq": "01" }
+      }
+    }
+  ]
+}
+```
+
+### 字段
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 唯一标识，字母、数字、`_`、`-`；和已有数据重复会被拒绝 |
+| `kind` | `mouse` / `keyboard` / `headset` / `gamepad` / `other` |
+| `verificationLevel` | `A` 已实机验证、`B` 部分验证、`C` 未验证；界面上会显示 |
+| `devices` | 型号列表：`vendorId`、`productId`（四位十六进制）、显示名 `name`，可选 `productString`（产品名必须完全一致） |
+| `interface` | 可选，USB 接口号 |
+| `collections` | HID 集合（用途页、用途），**只能是厂商自定义用途页 FF00 以上** |
+| `reports` | 用到的报告：`input`、`output`、`feature`，各有 `id`（报告 ID）和 `length`（含 ID 字节） |
+| `reads` | 读法，按顺序尝试；能用的那种会被记住，下次先试 |
+
+每种读法：
+
+| 字段 | 说明 |
+|---|---|
+| `transport` | `output`：写输出报告，再读输入报告；`feature`：发特性报告，再取回；`featureGet`：只取特性报告；`listen`：只听，不发 |
+| `request` | 请求字节（十六进制，空格分隔），**首字节必须是对应报告的 ID**，不超过报告长度，不足补 0 |
+| `timeoutMs` / `maxReads` | 最多等多久（≤ 3000）、最多看几份报告（≤ 64） |
+| `gate` | 可选：先发一条请求确认设备在线（`online` 规则成立）再读；`offline` 规则成立表示设备睡着了 |
+| `reply` | 回包规则，见下 |
+
+回包规则（下标从 0 开始；报告 ID 为 0 时，读到的输入报告不带 ID 字节）：
+
+| 字段 | 说明 |
+|---|---|
+| `length` | 回包长度必须等于这个值 |
+| `match` | 必须成立的字节规则，`{"at": 位置, "eq": "值", "mask": "掩码"}`，判断 `字节 & 掩码 == 值` |
+| `spans` | 一段字节的取值范围，`{"at", "count", "min", "max"}` |
+| `checksum` | `{"sum": [开始, 结束), "equals": "值"}` 或 `xor`，按字节相加（取低 8 位）或异或 |
+| `asleep` | 任一规则成立表示设备在睡觉 |
+| `percent` | 电量所在字节：`{"at", "min", "max", "mask"}`，不在范围内不算读数 |
+| `charging` / `chargingAlways` | 充电状态所在的规则；或者这种回包一律表示在充电 |
+| `variants` | 回包有几种布局时用：每种写 `when`（成立时用这种）、`percent`、`charging`、`asleep`、`require` |
+
+规则列表既可以写成数组，也可以只写一个对象。
+
+### 安全约束
+
+为了不让一份写错（或恶意）的数据损坏设备，解释器只允许读：
+
+- 只有上面四种读法，没有任意的会话帧或写入序列；
+- 只碰厂商自定义集合，不会向键盘、鼠标的标准集合发东西；
+- 请求首字节必须是声明的报告 ID，长度受限；
+- 回包必须通过全部规则才算读数，请求被原样回显不算；
+- 出现未知字段时整份文件被拒绝（避免把更宽松的规则悄悄忽略掉）；
+- 一种读法连续出错 3 次就停用。
+
+DPI、灯光等写操作不能用数据描述，要写专用驱动。
+
+## 已知限制
+
+- Windows 上的系统蓝牙电量还没做（参考项目都用 WinRT 的 GATT 电池服务）。
+- myfinder 的 `standAsideFor`（厂商软件运行时让路）和 `dpi`（只读 DPI）两个字段目前被忽略。
+- 罗技 HID++ 1.0 老设备（没有功能表，只能读寄存器 0x0D / 0x07）还没支持。
