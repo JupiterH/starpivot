@@ -13,8 +13,9 @@ pub enum DpiChoices {
 pub fn decode_dpi_list(p: &[u8]) -> DpiChoices {
     let mut values = Vec::new();
     let mut step = None;
-    for pair in p[1..].chunks_exact(2) {
-        let v = u16::from_be_bytes([pair[0], pair[1]]);
+    let (pairs, _) = p[1..].as_chunks::<2>();
+    for pair in pairs {
+        let v = u16::from_be_bytes(*pair);
         if v == 0 {
             break;
         }
@@ -25,11 +26,9 @@ pub fn decode_dpi_list(p: &[u8]) -> DpiChoices {
         }
     }
     match step {
-        Some(step) if !values.is_empty() => DpiChoices::Range {
-            min: *values.iter().min().unwrap(),
-            max: *values.iter().max().unwrap(),
-            step,
-        },
+        Some(step) if !values.is_empty() => {
+            DpiChoices::Range { min: *values.iter().min().unwrap(), max: *values.iter().max().unwrap(), step }
+        }
         _ => DpiChoices::List(values),
     }
 }

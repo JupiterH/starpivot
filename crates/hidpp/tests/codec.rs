@@ -118,7 +118,10 @@ mod transport {
     #[test]
     fn pairing_registers() {
         // Unifying 0xB5 0x20：wpid 在第 3、4 字节（大端）
-        assert_eq!(parse_pairing(0x20, &[0x20, 0x08, 0x08, 0x40, 0x7D, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0]), Some((0x407D, None)));
+        assert_eq!(
+            parse_pairing(0x20, &[0x20, 0x08, 0x08, 0x40, 0x7D, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Some((0x407D, None))
+        );
         assert_eq!(parse_pairing(0x21, &[0x21, 0, 0, 0, 0, 0, 0, 0]), None);
         // 0x30：序列号
         assert_eq!(parse_ext_pairing(0x30, &[0x30, 0x12, 0x34, 0x56, 0x78, 0, 0]), Some(0x12345678));

@@ -22,11 +22,11 @@ use std::time::{Duration, Instant};
 
 use hidapi::{BusType, DeviceInfo as HidInfo, HidDevice};
 use hidpp::battery::{Battery, ChargeState};
-use serde::de::{self, Deserializer};
 use serde::Deserialize;
+use serde::de::{self, Deserializer};
 
 use super::{Ctx, Driver};
-use crate::model::{now, short_hash, DeviceInfo, Kind};
+use crate::model::{DeviceInfo, Kind, now, short_hash};
 
 /// 内置的方案族数据（来自 myfinder-device-battery，见 devices/README.md）。
 const BUILTIN: &[(&str, &str)] = &[
@@ -317,7 +317,10 @@ fn validate_percent(p: &Percent) -> Result<(), String> {
 
 fn validate(f: &FamilyFile) -> Result<(), String> {
     check(f.schema == 1, "只支持 schema 1")?;
-    check(!f.id.is_empty() && f.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "id 只能用字母、数字、_ 和 -")?;
+    check(
+        !f.id.is_empty() && f.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+        "id 只能用字母、数字、_ 和 -",
+    )?;
     check(!f.name.is_empty(), "缺少 name")?;
     check(!f.devices.is_empty(), "devices 不能为空")?;
     check(!f.collections.is_empty(), "collections 不能为空")?;
@@ -363,7 +366,10 @@ fn validate(f: &FamilyFile) -> Result<(), String> {
             let p = r.percent.as_ref().ok_or(format!("{w}：需要 percent 或 variants"))?;
             validate_percent(p)?;
         } else {
-            check(r.percent.is_none() && r.charging.is_none() && !r.charging_always, format!("{w}：用了 variants 时 percent 要写在 variants 里"))?;
+            check(
+                r.percent.is_none() && r.charging.is_none() && !r.charging_always,
+                format!("{w}：用了 variants 时 percent 要写在 variants 里"),
+            )?;
             check(r.variants.len() <= 8, format!("{w}：variants 太多"))?;
             for v in &r.variants {
                 validate_percent(&v.percent)?;
@@ -430,6 +436,16 @@ fn envelope_ok(data: &[u8], match_: &[Rule], spans: &[Span], checksum: Option<&C
         && checksum.is_none_or(|c| checksum_ok(data, c))
 }
 
+/// 一种回包布局：没写 variants 时就是 reply 本身那一种。
+struct Layout<'a> {
+    when: &'a [Rule],
+    percent: &'a Percent,
+    charging: Option<&'a Rule>,
+    always: bool,
+    asleep: &'a [Rule],
+    require: &'a [Rule],
+}
+
 fn parse_reply(reply: &Reply, data: &[u8]) -> Option<Outcome> {
     if !envelope_ok(data, &reply.match_, &reply.spans, reply.checksum.as_ref(), reply.length) {
         return None;
@@ -438,17 +454,31 @@ fn parse_reply(reply: &Reply, data: &[u8]) -> Option<Outcome> {
         return Some(Outcome::Asleep);
     }
     let single;
-    let variants: Vec<(&[Rule], &Percent, Option<&Rule>, bool, &[Rule], &[Rule])> = if reply.variants.is_empty() {
+    let layouts: Vec<Layout> = if reply.variants.is_empty() {
         single = reply.percent?;
-        vec![(&[][..], &single, reply.charging.as_ref(), reply.charging_always, &[][..], &[][..])]
+        vec![Layout {
+            when: &[],
+            percent: &single,
+            charging: reply.charging.as_ref(),
+            always: reply.charging_always,
+            asleep: &[],
+            require: &[],
+        }]
     } else {
         reply
             .variants
             .iter()
-            .map(|v| (&v.when[..], &v.percent, v.charging.as_ref(), v.charging_always, &v.asleep[..], &v.require[..]))
+            .map(|v| Layout {
+                when: &v.when,
+                percent: &v.percent,
+                charging: v.charging.as_ref(),
+                always: v.charging_always,
+                asleep: &v.asleep,
+                require: &v.require,
+            })
             .collect()
     };
-    for (when, percent, charging, always, asleep, require) in variants {
+    for Layout { when, percent, charging, always, asleep, require } in layouts {
         if data.len() <= percent.at || !when.iter().all(|r| holds(data, r)) {
             continue;
         }
@@ -486,7 +516,13 @@ fn padded(req: &[u8], len: usize) -> Vec<u8> {
 }
 
 /// 读输入报告，直到 accept 给出结果。原样回显的请求跳过。
-fn read_inputs<T>(dev: &HidDevice, input: Report, read: &Read, echo: &[u8], mut accept: impl FnMut(&[u8]) -> Option<T>) -> Result<Option<T>, ()> {
+fn read_inputs<T>(
+    dev: &HidDevice,
+    input: Report,
+    read: &Read,
+    echo: &[u8],
+    mut accept: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<Option<T>, ()> {
     // 报告 ID 为 0 时，hidapi 读出来的数据不带 ID 字节
     let echo = if input.id == 0 && !echo.is_empty() { &echo[1..] } else { echo };
     let len = input.length - usize::from(input.id == 0);
@@ -513,7 +549,13 @@ fn read_inputs<T>(dev: &HidDevice, input: Report, read: &Read, echo: &[u8], mut 
 }
 
 /// 按读法发一条请求并收回包。
-fn exchange<T>(dev: &HidDevice, f: &FamilyFile, read: &Read, request: &[u8], mut accept: impl FnMut(&[u8]) -> Option<T>) -> Result<Option<T>, ()> {
+fn exchange<T>(
+    dev: &HidDevice,
+    f: &FamilyFile,
+    read: &Read,
+    request: &[u8],
+    mut accept: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<Option<T>, ()> {
     match read.transport.as_str() {
         "output" => {
             let (Some(out), Some(input)) = (f.reports.output, f.reports.input) else { return Err(()) };
@@ -573,6 +615,16 @@ struct Memory {
 /// 一种读法连续出错几次后停用。
 const RETIRE_AFTER: u32 = 3;
 
+impl Memory {
+    /// 还没停用的读法，上次能用的排在最前。
+    fn usable_reads(&self, count: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = self.working.into_iter().collect();
+        order.extend((0..count).filter(|i| Some(*i) != self.working));
+        order.retain(|i| self.failures.get(i).copied().unwrap_or(0) < RETIRE_AFTER);
+        order
+    }
+}
+
 pub struct Families {
     families: Vec<Family>,
     problems: Vec<String>,
@@ -584,26 +636,29 @@ impl Families {
     pub fn load(user_dir: Option<&Path>) -> Self {
         let mut families: Vec<Family> = Vec::new();
         let mut problems = Vec::new();
-        let add = |text: &str, origin: String, families: &mut Vec<Family>, problems: &mut Vec<String>| {
-            match Family::parse(text, &origin) {
-                Ok(f) if families.iter().any(|x| x.id() == f.id()) => problems.push(format!("{origin}：id「{}」和已有数据重复", f.id())),
-                Ok(f) => families.push(f),
-                Err(e) => problems.push(format!("{origin}：{e}")),
+        let add = |text: &str, origin: String, families: &mut Vec<Family>, problems: &mut Vec<String>| match Family::parse(
+            text, &origin,
+        ) {
+            Ok(f) if families.iter().any(|x| x.id() == f.id()) => {
+                problems.push(format!("{origin}：id「{}」和已有数据重复", f.id()))
             }
+            Ok(f) => families.push(f),
+            Err(e) => problems.push(format!("{origin}：{e}")),
         };
         for (name, text) in BUILTIN {
             add(text, format!("内置 {name}"), &mut families, &mut problems);
         }
-        if let Some(dir) = user_dir {
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
-                paths.sort();
-                for p in paths {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    match std::fs::read_to_string(&p) {
-                        Ok(text) => add(&text, name, &mut families, &mut problems),
-                        Err(e) => problems.push(format!("{name}：读不了：{e}")),
-                    }
+        if let Some(dir) = user_dir
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            let mut paths: Vec<_> =
+                entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+            paths.sort();
+            for p in paths {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match std::fs::read_to_string(&p) {
+                    Ok(text) => add(&text, name, &mut families, &mut problems),
+                    Err(e) => problems.push(format!("{name}：读不了：{e}")),
                 }
             }
         }
@@ -613,6 +668,13 @@ impl Families {
     pub fn families(&self) -> &[Family] {
         &self.families
     }
+
+    /// 忘掉所有读法的失败次数：重新枚举时调用，偶发失败（设备正忙、刚插上）不会把读法永久停用。
+    pub fn forget_failures(&mut self) {
+        for m in self.memory.values_mut() {
+            m.failures.clear();
+        }
+    }
 }
 
 impl Driver for Families {
@@ -621,6 +683,9 @@ impl Driver for Families {
     }
 
     fn poll(&mut self, ctx: &Ctx) -> Vec<DeviceInfo> {
+        if ctx.rescanned {
+            self.forget_failures();
+        }
         let mut out = Vec::new();
         let mut done: Vec<String> = Vec::new();
         for info in ctx.api.device_list() {
@@ -637,9 +702,7 @@ impl Driver for Families {
                 let Ok(dev) = ctx.api.open_path(info.path()) else { continue };
 
                 // 先试上次能用的读法，再按顺序试其余没停用的
-                let mut order: Vec<usize> = mem.working.into_iter().collect();
-                order.extend((0..fam.file.reads.len()).filter(|i| Some(*i) != mem.working));
-                order.retain(|i| mem.failures.get(i).copied().unwrap_or(0) < RETIRE_AFTER);
+                let order = mem.usable_reads(fam.file.reads.len());
                 let mut outcome = Outcome::Silent;
                 for i in order {
                     let o = run(&dev, &fam.file, &fam.file.reads[i]);
@@ -753,6 +816,17 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(ok).unwrap();
         v["reads"][0]["reply"]["anything"] = 1.into();
         assert!(Family::parse(&v.to_string(), "t").is_err());
+    }
+
+    #[test]
+    fn retired_read_comes_back_after_rescan() {
+        let mut f = Families::load(None);
+        let mem = f.memory.entry("k".into()).or_default();
+        mem.working = Some(1);
+        *mem.failures.entry(0).or_default() += RETIRE_AFTER; // 读法 0 连续出错 3 次
+        assert_eq!(f.memory["k"].usable_reads(2), vec![1]);
+        f.forget_failures(); // 重新枚举
+        assert_eq!(f.memory["k"].usable_reads(2), vec![1, 0]);
     }
 
     #[test]

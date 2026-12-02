@@ -19,7 +19,8 @@ impl Driver for SystemBattery {
     fn poll(&mut self, _ctx: &Ctx) -> Vec<DeviceInfo> {
         #[cfg(target_os = "macos")]
         {
-            let Ok(out) = std::process::Command::new("/usr/sbin/ioreg").args(["-r", "-l", "-k", "BatteryPercent"]).output() else {
+            let Ok(out) = std::process::Command::new("/usr/sbin/ioreg").args(["-r", "-l", "-k", "BatteryPercent"]).output()
+            else {
                 return Vec::new();
             };
             parse_ioreg(&String::from_utf8_lossy(&out.stdout))
@@ -83,7 +84,8 @@ pub fn parse_ioreg(text: &str) -> Vec<DeviceInfo> {
             Kind::Keyboard
         } else if lower.contains("controller") || lower.contains("gamepad") || name.contains("手柄") {
             Kind::Gamepad
-        } else if lower.contains("headphone") || lower.contains("airpods") || lower.contains("headset") || name.contains("耳机") {
+        } else if lower.contains("headphone") || lower.contains("airpods") || lower.contains("headset") || name.contains("耳机")
+        {
             Kind::Headset
         } else {
             Kind::Other

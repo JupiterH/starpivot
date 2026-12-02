@@ -12,13 +12,19 @@ use std::path::PathBuf;
 
 use hidpp::battery::Battery;
 use hidpp::led::Effect;
-use periph::drivers::families::Families;
 use periph::drivers::Driver;
+use periph::drivers::families::Families;
 use periph::{DeviceInfo, Hub, Setting};
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let name_filter = take_flag(&mut args, "--name").map(|s| s.to_lowercase());
+    let name_filter = match take_flag(&mut args, "--name") {
+        Ok(v) => v.map(|s| s.to_lowercase()),
+        Err(e) => {
+            eprintln!("错误：{e}");
+            std::process::exit(2);
+        }
+    };
     let user_dir = std::env::var_os("PERIPH_DEVICES_DIR").map(PathBuf::from);
     let result = match args.first().map(String::as_str) {
         Some("list") | None => hub(&user_dir).map(|mut h| list(&mut h)),
@@ -48,26 +54,42 @@ fn hub(user_dir: &Option<PathBuf>) -> Result<Hub, String> {
     Ok(h)
 }
 
-fn take_flag(args: &mut Vec<String>, flag: &str) -> Option<String> {
-    let i = args.iter().position(|a| a == flag)?;
+/// 取出 `flag 值` 这一对参数。没有这个参数返回 Ok(None)；有参数没给值时报错，不静默忽略。
+fn take_flag(args: &mut Vec<String>, flag: &str) -> Result<Option<String>, String> {
+    let Some(i) = args.iter().position(|a| a == flag) else { return Ok(None) };
     args.remove(i);
-    (i < args.len()).then(|| args.remove(i))
+    if i < args.len() && !args[i].starts_with("--") {
+        Ok(Some(args.remove(i)))
+    } else {
+        Err(format!("{flag} 后面要跟一个值，例如 {flag} pro"))
+    }
 }
 
+/// 颜色：去掉 # 后必须正好 6 位十六进制（RRGGBB），否则报错，不截断成别的颜色。
 fn parse_rgb(s: &str) -> Result<[u8; 3], String> {
-    let v = u32::from_str_radix(s.trim_start_matches('#'), 16).map_err(|_| format!("颜色格式不对：{s}"))?;
+    let hex = s.trim_start_matches('#');
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("颜色格式不对：{s}（要 6 位十六进制，例如 ff0000）"));
+    }
+    let v = u32::from_str_radix(hex, 16).map_err(|_| format!("颜色格式不对：{s}"))?;
     Ok([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
 fn parse_effect(a: &[String]) -> Result<Effect, String> {
-    let ms = |i: usize, d: u16| a.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+    // 周期：没写就用默认值；写了但不是数字就报错，不悄悄用默认值
+    let ms = |i: usize, d: u16| -> Result<u16, String> {
+        match a.get(i) {
+            None => Ok(d),
+            Some(s) => s.parse().map_err(|_| format!("周期要写毫秒数（例如 4000），收到：{s}")),
+        }
+    };
     match a.first().map(String::as_str) {
         Some("off") => Ok(Effect::Off),
         Some("static") => Ok(Effect::Static { rgb: parse_rgb(a.get(1).ok_or("缺颜色")?)? }),
         Some("breathe") => {
-            Ok(Effect::Breathe { rgb: parse_rgb(a.get(1).ok_or("缺颜色")?)?, period_ms: ms(2, 4000), intensity: 100 })
+            Ok(Effect::Breathe { rgb: parse_rgb(a.get(1).ok_or("缺颜色")?)?, period_ms: ms(2, 4000)?, intensity: 100 })
         }
-        Some("cycle") => Ok(Effect::Cycle { period_ms: ms(1, 10000), intensity: 100 }),
+        Some("cycle") => Ok(Effect::Cycle { period_ms: ms(1, 10000)?, intensity: 100 }),
         _ => Err("用法：periph led static|breathe|cycle|off ...".into()),
     }
 }
@@ -138,5 +160,40 @@ fn families(user_dir: &Option<PathBuf>) {
     println!("共 {} 份数据，{total} 个型号", f.families().len());
     for p in f.problems() {
         println!("有问题：{p}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn rgb_must_be_six_hex_digits() {
+        assert_eq!(parse_rgb("#ff8000").unwrap(), [0xFF, 0x80, 0x00]);
+        assert!(parse_rgb("ff0000ff").is_err());
+        assert!(parse_rgb("fff").is_err());
+        assert!(parse_rgb("gg0000").is_err());
+    }
+
+    #[test]
+    fn bad_period_is_an_error() {
+        assert!(matches!(parse_effect(&args(&["breathe", "00ff00"])).unwrap(), Effect::Breathe { period_ms: 4000, .. }));
+        assert!(matches!(parse_effect(&args(&["cycle", "8000"])).unwrap(), Effect::Cycle { period_ms: 8000, .. }));
+        assert!(parse_effect(&args(&["breathe", "00ff00", "slow"])).is_err());
+        assert!(parse_effect(&args(&["cycle", "-1"])).is_err());
+    }
+
+    #[test]
+    fn flag_without_value_is_an_error() {
+        let mut a = args(&["dpi", "800", "--name", "pro"]);
+        assert_eq!(take_flag(&mut a, "--name").unwrap().as_deref(), Some("pro"));
+        assert_eq!(a, args(&["dpi", "800"]));
+        assert!(take_flag(&mut args(&["dpi", "800", "--name"]), "--name").is_err());
+        assert!(take_flag(&mut args(&["list", "--name", "--other"]), "--name").is_err());
+        assert_eq!(take_flag(&mut args(&["list"]), "--name").unwrap(), None);
     }
 }

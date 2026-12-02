@@ -9,7 +9,7 @@ use hidapi::HidApi;
 
 use crate::drivers::{self, ApplyError, Ctx, Driver};
 use crate::history::{History, Point};
-use crate::model::{now, DeviceInfo, Setting};
+use crate::model::{DeviceInfo, Setting, now};
 
 /// 设备列表最长复用多久就重新枚举一次。枚举要打开系统里所有 HID 设备，
 /// 所以平时读电量和改设置都复用上一次的列表（BatteryHub device.rs 的 RESCAN_AFTER）。
@@ -30,6 +30,10 @@ pub struct Hub {
 
 impl Hub {
     /// `user_devices_dir`：用户自己放设备数据（JSON）的文件夹，可以没有。
+    ///
+    /// 注意：macOS 上 hidapi 把设备管理器挂在「第一次初始化它的线程」的 run loop 上。
+    /// 要在一直存在的线程（比如主线程）上创建第一个 Hub；如果在一个会结束的线程上创建，
+    /// 那个线程退出后，别的线程再枚举设备会崩溃。桌面端在 setup 里（主线程）创建，没有问题。
     pub fn new(user_devices_dir: Option<&Path>) -> Result<Self, String> {
         Self::with_drivers(drivers::builtin(user_devices_dir))
     }
@@ -78,7 +82,8 @@ impl Hub {
     pub fn unrecognized_report(&self) -> String {
         let known: HashSet<(u16, u16)> = self.known.values().filter_map(|(_, d)| d.vid.zip(d.pid)).collect();
         // (vid, pid) → (产品名, 厂商名, 总线, 接口号和用途页)
-        let mut groups: BTreeMap<(u16, u16), (String, String, &'static str, Vec<String>)> = BTreeMap::new();
+        type Group = (String, String, &'static str, Vec<String>);
+        let mut groups: BTreeMap<(u16, u16), Group> = BTreeMap::new();
         for info in self.api.device_list() {
             let id = (info.vendor_id(), info.product_id());
             let bus = match info.bus_type() {
@@ -102,12 +107,8 @@ impl Hub {
                 g.3.push(coll);
             }
         }
-        let mut out = format!(
-            "星枢 {} · {} · 没有识别的 HID 设备 {} 个\n",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            groups.len()
-        );
+        let mut out =
+            format!("星枢 {} · {} · 没有识别的 HID 设备 {} 个\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, groups.len());
         for ((vid, pid), (product, maker, bus, colls)) in groups {
             out += &format!("\n{vid:04X}:{pid:04X}  {product}  （{maker}，{bus}）\n");
             for c in colls {
@@ -175,12 +176,13 @@ impl Hub {
             d.eta = if d.online { self.history.estimate(&d.key) } else { None };
         }
 
-        self.known = fresh.into_iter().map(|(i, d)| (d.key.clone(), (i, d))).collect();
-        for k in self.known.keys() {
-            if !self.order.contains(k) {
-                self.order.push(k.clone());
+        // 新设备按驱动链和驱动返回的顺序排在后面（不能按 HashMap 的遍历顺序，那是随机的）
+        for (_, d) in &fresh {
+            if !self.order.contains(&d.key) {
+                self.order.push(d.key.clone());
             }
         }
+        self.known = fresh.into_iter().map(|(i, d)| (d.key.clone(), (i, d))).collect();
         self.order.retain(|k| self.known.contains_key(k));
         self.order.iter().map(|k| self.known[k].1.clone()).collect()
     }
@@ -210,5 +212,142 @@ impl Hub {
     /// 设备数据文件的问题（格式错误等），给界面显示。
     pub fn problems(&self) -> Vec<String> {
         self.drivers.iter().flat_map(|d| d.problems()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::model::Kind;
+
+    /// 假驱动：每轮返回 `out` 里的设备；改设置时依次返回 `results` 里的结果。
+    #[derive(Clone, Default)]
+    struct FakeDriver {
+        out: Arc<Mutex<Vec<DeviceInfo>>>,
+        results: Arc<Mutex<VecDeque<Result<(), ApplyError>>>>,
+        polls: Arc<AtomicUsize>,
+        applies: Arc<AtomicUsize>,
+    }
+
+    impl Driver for FakeDriver {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+        fn poll(&mut self, _ctx: &Ctx) -> Vec<DeviceInfo> {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            self.out.lock().unwrap().clone()
+        }
+        fn apply(&mut self, _ctx: &Ctx, _key: &str, _s: &Setting) -> Result<(), ApplyError> {
+            self.applies.fetch_add(1, Ordering::SeqCst);
+            self.results.lock().unwrap().pop_front().unwrap_or(Ok(()))
+        }
+    }
+
+    fn dev(driver: &'static str, key: &str, id: Option<(u16, u16)>) -> DeviceInfo {
+        let mut d = DeviceInfo::basic(driver, key.into(), key.into(), Kind::Mouse);
+        d.vid = id.map(|i| i.0);
+        d.pid = id.map(|i| i.1);
+        d
+    }
+
+    /// Hub 会创建真实的 hidapi 上下文。macOS 上 hidapi 绑在第一次初始化它的线程上，
+    /// 而测试框架每个测试跑在一个用完就结束的线程里：先在一个永不退出的线程上初始化一次，
+    /// 让它一直保持着；测试之间再排队，避免同时枚举。
+    static HIDAPI: Mutex<()> = Mutex::new(());
+
+    fn keep_hidapi_alive() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _api = HidApi::new();
+                tx.send(()).ok();
+                loop {
+                    std::thread::park();
+                }
+            });
+            rx.recv().ok();
+        });
+    }
+
+    struct TestHub {
+        hub: Hub,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    fn hub(drivers: &[&FakeDriver]) -> TestHub {
+        keep_hidapi_alive();
+        let lock = HIDAPI.lock().unwrap_or_else(|e| e.into_inner());
+        let hub = Hub::with_drivers(drivers.iter().map(|d| Box::new((*d).clone()) as Box<dyn Driver>).collect()).unwrap();
+        TestHub { hub, _lock: lock }
+    }
+
+    #[test]
+    fn same_key_from_two_drivers_does_not_overwrite() {
+        let (a, b) = (FakeDriver::default(), FakeDriver::default());
+        *a.out.lock().unwrap() = vec![dev("logitech", "k", None)];
+        *b.out.lock().unwrap() = vec![dev("families", "k", None)];
+        let keys: Vec<String> = hub(&[&a, &b]).hub.poll(false).into_iter().map(|d| d.key).collect();
+        assert_eq!(keys, vec!["k", "k+"]);
+    }
+
+    #[test]
+    fn system_battery_only_fills_gaps() {
+        let (hid, sys) = (FakeDriver::default(), FakeDriver::default());
+        *hid.out.lock().unwrap() = vec![dev("logitech", "logi", Some((0x046D, 0xB023)))];
+        *sys.out.lock().unwrap() =
+            vec![dev("system", "sys-same", Some((0x046D, 0xB023))), dev("system", "sys-other", Some((0x004C, 0x0269)))];
+        let keys: Vec<String> = hub(&[&hid, &sys]).hub.poll(false).into_iter().map(|d| d.key).collect();
+        assert_eq!(keys, vec!["logi", "sys-other"]);
+    }
+
+    #[test]
+    fn missing_device_is_kept_offline_for_a_while() {
+        let a = FakeDriver::default();
+        *a.out.lock().unwrap() = vec![dev("logitech", "recent", None), {
+            let mut old = dev("logitech", "old", None);
+            old.seen_at = now() - KEEP_MISSING - 1;
+            old
+        }];
+        let mut t = hub(&[&a]);
+        let h = &mut t.hub;
+        h.poll(false);
+        a.out.lock().unwrap().clear(); // 这一轮两台都没出现
+        let devs = h.poll(false);
+        assert_eq!(devs.len(), 1, "超过保留时间的设备应该消失");
+        assert_eq!(devs[0].key, "recent");
+        assert!(!devs[0].online);
+    }
+
+    #[test]
+    fn stale_handle_is_retried_once_after_rescan() {
+        let a = FakeDriver::default();
+        *a.out.lock().unwrap() = vec![dev("logitech", "k", None)];
+        let mut t = hub(&[&a]);
+        let h = &mut t.hub;
+        h.poll(false);
+        a.results.lock().unwrap().extend([Err(ApplyError::Stale("拔插过".into())), Ok(())]);
+        let polls = a.polls.load(Ordering::SeqCst);
+        assert!(h.apply("k", &Setting::Dpi(800)).is_ok());
+        assert_eq!(a.applies.load(Ordering::SeqCst), 2);
+        assert_eq!(a.polls.load(Ordering::SeqCst), polls + 1, "重试前要让驱动重新找一次设备");
+    }
+
+    #[test]
+    fn other_failures_are_not_retried() {
+        let a = FakeDriver::default();
+        *a.out.lock().unwrap() = vec![dev("logitech", "k", None)];
+        let mut t = hub(&[&a]);
+        let h = &mut t.hub;
+        h.poll(false);
+        a.results.lock().unwrap().push_back(Err(ApplyError::Failed("不支持".into())));
+        assert_eq!(h.apply("k", &Setting::Dpi(800)).unwrap_err(), "不支持");
+        assert_eq!(a.applies.load(Ordering::SeqCst), 1);
+        // 不认识的设备、离线的设备直接拒绝
+        assert!(h.apply("nope", &Setting::Dpi(800)).is_err());
     }
 }

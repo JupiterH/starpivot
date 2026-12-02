@@ -46,7 +46,7 @@ export function drawPicker(o) {
     o.inApp ? h("div.row", {},
       h("button.btn.small", { part: "button", onclick: o.onOpenDevicesDir }, "打开设备数据文件夹"),
       h("button.btn.small", { part: "button", onclick: o.onCopyUnrecognized }, "复制没识别的设备信息")) : null,
-    o.deviceProblems?.length ? h("div.picker-errors", {}, h("b", {}, "有设备数据没能加载："), o.deviceProblems.map((e) => h("div", {}, e))) : null,
+    o.deviceProblems?.length ? h("div.picker-errors", {}, h("b", {}, "设备读取问题："), o.deviceProblems.map((e) => h("div", {}, e))) : null,
     h("label.picker-demo", {},
       h("input", { type: "checkbox", checked: o.demo, disabled: !o.inApp, onchange: (e) => o.onDemo(e.target.checked) }),
       o.inApp ? "演示模式（显示示例设备，不连真实设备）" : "浏览器预览只能显示示例设备"));
