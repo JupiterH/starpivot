@@ -8,6 +8,7 @@ import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
 import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
 import { drawPicker } from "./picker.js";
+import { mountTitlebar } from "./titlebar.js";
 import * as select from "./layouts/select.js";
 
 // 只有「展台」一种布局，不提供切换。body[data-layout=select] 仍然写上，主题 CSS 依赖它；
@@ -281,6 +282,7 @@ window.addEventListener("keydown", (e) => {
 
 (async () => {
   window.__uiLog?.("main start");
+  mountTitlebar().catch((e) => console.warn("标题栏加载失败：", e));
   S.host = await api.hostOs();
   S.settings = await api.getSettings().catch(() => S.settings);
   await loadImages();

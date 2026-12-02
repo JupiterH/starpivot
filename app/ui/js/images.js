@@ -79,7 +79,13 @@ function image2d(d) {
     style: { "--glow": glow ?? "transparent", "--glow-period": (L?.period ?? 4000) + "ms" },
   });
   const src = customImages[d.key] ?? themeImages[d.model] ?? (LOCAL[d.model] ? `assets/devices/${LOCAL[d.model]}` : null);
-  const fallback = () => { wrap.innerHTML = FALLBACK[d.type] ?? FALLBACK.mouse; wrap.classList.add("fallback"); };
+  // 图片加载失败是异步的，这时 3D 画布可能已经挂进 wrap：只换掉 <img>，不能清空整个 wrap，
+  // 否则画布被删掉、线稿又因为 .ready 是透明的，主设备区域就成了一片空白。
+  const fallback = () => {
+    wrap.querySelector(":scope > img")?.remove();
+    wrap.insertAdjacentHTML("afterbegin", FALLBACK[d.type] ?? FALLBACK.mouse);
+    wrap.classList.add("fallback");
+  };
   if (src) {
     const img = h("img", { src, alt: `${d.brand} ${d.name}`, draggable: "false", onerror: fallback });
     wrap.append(img);

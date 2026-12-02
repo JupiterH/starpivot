@@ -12,7 +12,7 @@ function hero(d, ctx, onOpen) {
     onkeydown: (e) => { if (e.key === "Enter") onOpen(); } } : {}, deviceImage(d, { hero: true }));
   ctx.imageEl = () => figure;
   return h("div.sel-hero", {},
-    h("div.sel-name", {}, h("span.tag", { part: "tag" }, typeText[d.type]), h("h1", {}, d.label), h("p", {}, subtitle(d))),
+    h("div.sel-name", {}, h("span.tag", { part: "tag" }, typeText[d.type]), ctx.widgets.nameTitle(d, ctx, "h1"), h("p", {}, subtitle(d))),
     figure,
     h("div.sel-pedestal", { "aria-hidden": "true" }, h("i"), h("i"), h("i")),
     h("div.sel-hp", { part: "card" }, h("span", {}, "BATTERY"), ctx.widgets.battery(d),
