@@ -1,0 +1,4 @@
+# 固定工具链版本，本机和 CI 一致。代码用了 let 链（Rust 1.88+）和 edition 2024。
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

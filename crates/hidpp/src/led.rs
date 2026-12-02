@@ -18,10 +18,19 @@ pub struct ZoneEffect {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
     Off,
-    Static { rgb: [u8; 3] },
+    Static {
+        rgb: [u8; 3],
+    },
     /// period_ms 是一次呼吸的时长；intensity 1..=100，0 表示 100。
-    Breathe { rgb: [u8; 3], period_ms: u16, intensity: u8 },
-    Cycle { period_ms: u16, intensity: u8 },
+    Breathe {
+        rgb: [u8; 3],
+        period_ms: u16,
+        intensity: u8,
+    },
+    Cycle {
+        period_ms: u16,
+        intensity: u8,
+    },
 }
 
 impl Effect {
