@@ -18,7 +18,7 @@ export function setThemeImages(map) { themeImages = map ?? {}; }
 
 // ---------- 3D ----------
 let display = "3d";        // 主设备的展示方式："3d" 或 "image"
-let autoRotate = true;
+let autoRotate = false;
 let customModels = {};     // 用户自选的 .glb：设备 key → 可加载的地址
 let mod3d = null;          // device3d.js 模块（第一次用到时才加载）
 let webgl = null;
@@ -52,6 +52,7 @@ const FALLBACK = {
  */
 export function deviceImage(d, { hero = false } = {}) {
   const wrap = image2d(d);
+  if (hero && display !== "3d") document.documentElement.style.setProperty("--dev3d-turn", "0deg"); // 图片不转，底座转盘也回正
   if (!hero || display !== "3d") return wrap;
   webgl ??= (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; } })();
   if (!webgl) return wrap;
