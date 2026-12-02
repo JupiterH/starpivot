@@ -1,7 +1,7 @@
-// 布局「视觉小说」：左边设备头像，中间舞台站着设备，底部对话框报告状态，
-// 对话框里的选项打开右侧设置窗口。
+// 布局「消息框」：左边设备缩略图，中间展示设备，底部消息框报告状态，
+// 消息框里的选项打开右侧设置窗口。
 import { h } from "../dom.js";
-import { pct, pctText } from "../model.js";
+import { pct, pctText, isLow, etaText } from "../model.js";
 import { deviceImage } from "../images.js";
 import { emptyState } from "./common.js";
 
@@ -23,13 +23,27 @@ function dialog(name, text, choices) {
     choices?.length ? h("div.vn-choices", {}, choices) : null);
 }
 
+/** 拼句子：英文/数字和中文相邻的地方自动加一个空格（「M650 B 电量低」「通过 LIGHTSPEED 接收器」）。 */
+function mix(...parts) {
+  return parts.filter(Boolean).reduce((out, p) => {
+    const a = out.at(-1) ?? "", b = p[0] ?? "";
+    const latin = /[A-Za-z0-9%≈]/, cjk = /[\u4e00-\u9fff]/;
+    return out + ((latin.test(a) && cjk.test(b)) || (cjk.test(a) && latin.test(b)) ? " " : "") + p;
+  }, "");
+}
+
+/** 消息框里的状态说明：平实地说电量、连接和剩余时间。 */
 function lineFor(d) {
-  const amt = d.battery?.pct != null ? `电量 ${d.battery.pct}%` : `电量档位「${pctText(d)}」`;
-  if (!d.battery) return `通过${d.conn}连着这台 ${d.host}，不过读不到电量。`;
-  if (d.battery.charging) return `正在充电……${amt}，再等我一下下。`;
-  if (pct(d) <= 15) return `呜……${amt}，快带我去充电吧！`;
-  if (d.note) return `${amt}。${d.note}。`;
-  return `${amt}，通过${d.conn}连着这台 ${d.host}。今天也一起加油吧！`;
+  const b = d.battery;
+  const amt = b?.pct != null ? `电量 ${b.approx ? "≈" : ""}${b.pct}%` : `电量档位：${pctText(d)}`;
+  const conn = mix("通过", d.conn, "连接这台", d.host);
+  if (d.online === false) return mix(d.label, "现在离线（睡眠或已关机），显示的是上次的读数：", amt, "。");
+  if (!b) return mix(conn, "，读不到电量。");
+  const eta = etaText(d);
+  if (b.charging) return mix("正在充电，", amt, eta ? `，${eta}` : "", "。");
+  if (isLow(d)) return mix(amt, "，电量低，建议尽快充电。");
+  if (d.note) return mix(amt, "。", d.note, "。");
+  return mix(amt, "，", conn, eta ? `。${eta}` : "", "。");
 }
 
 export function render(root, ctx) {
@@ -38,11 +52,11 @@ export function render(root, ctx) {
   let main;
   if (!ctx.devices.length) main = h("main.vn-stage", {}, emptyState(ctx));
   else if (!d) {
-    const low = ctx.devices.filter((x) => pct(x) <= 20);
+    const low = ctx.devices.filter((x) => x.online !== false && isLow(x));
     main = h("main.vn-stage", {},
       h("div.vn-crowd", {}, ctx.devices.map((x, i) => h("button.vn-crowd-item", { style: { animationDelay: i * 0.3 + "s" }, onclick: () => ctx.select(x) }, deviceImage(x)))),
-      dialog("星枢", low.length ? `欢迎回来！${low.map((x) => x.nick).join("、")}快没电了，要先去看看吗？` : "欢迎回来！大家电量都很充足～ 今天要照顾哪位伙伴？",
-        ctx.devices.map((x) => choice(`去找${x.nick}（${x.name}）`, () => ctx.select(x)))));
+      dialog("星枢", low.length ? mix(low.map((x) => x.label).join("、"), "电量低，建议尽快充电。选一台设备查看详情。") : `${ctx.devices.filter((x) => x.online !== false).length} 台在线设备电量都正常。选一台设备查看详情。`,
+        ctx.devices.map((x) => choice(x.label === x.name ? x.label : `${x.label}（${x.name}）`, () => ctx.select(x)))));
   } else {
     const img = deviceImage(d);
     const actor = h("div.vn-actor", {}, img);
@@ -56,7 +70,7 @@ export function render(root, ctx) {
           h("h2", {}, ctx.sections(d).find(([k]) => k === ctx.section)?.[1] ?? ""),
           h("button.vn-close", { "aria-label": "关闭", onclick: () => ctx.go({ section: "overview", editing: null }) }, "✕")),
         ctx.body(d)) : null,
-      dialog(`${d.nick}（${d.brand} ${d.name}）`, lineFor(d),
+      dialog(d.label === d.name ? `${d.brand} ${d.name}`.trim() : `${d.label}（${d.name}）`, lineFor(d),
         ctx.sections(d).filter(([k]) => k !== "overview").map(([k, label]) => choice(label, () => ctx.go({ section: k, editing: null }), ctx.section === k))));
   }
   root.append(h("div.vn", { part: "app" },
@@ -64,6 +78,6 @@ export function render(root, ctx) {
     h("nav.vn-roster", { part: "device-list", "aria-label": "设备" },
       h("button.vn-home", { title: "全部设备", state: !d ? "selected" : null, onclick: () => ctx.select(null) }, "✦"),
       ctx.devices.map((x) => h("button.vn-avatar", { part: "device-item", state: [x === d && "selected", pct(x) <= 20 && "low-battery"], title: x.name, onclick: () => ctx.select(x) },
-        ring(x), h("div.vn-avatar-img", {}, deviceImage(x)), h("span.vn-avatar-name", {}, x.nick), h("span.vn-avatar-pct", {}, pctText(x))))),
+        ring(x), h("div.vn-avatar-img", {}, deviceImage(x)), h("span.vn-avatar-name", {}, x.label), h("span.vn-avatar-pct", {}, pctText(x))))),
     main));
 }

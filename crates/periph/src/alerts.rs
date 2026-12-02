@@ -18,7 +18,7 @@ impl LowBattery {
         Self { threshold, notified: HashSet::new() }
     }
 
-    /// 看这一轮的读数，返回需要提醒的设备（名字、电量）。
+    /// 看这一轮的读数，返回需要提醒的设备（设备 key、电量）。
     pub fn check(&mut self, devs: &[DeviceInfo]) -> Vec<(String, u8)> {
         let Some(limit) = self.threshold else { return Vec::new() };
         let mut out = Vec::new();
@@ -30,7 +30,7 @@ impl LowBattery {
             if charging || pct >= limit.saturating_add(10) {
                 self.notified.remove(&d.key);
             } else if pct <= limit && self.notified.insert(d.key.clone()) {
-                out.push((d.name.clone(), pct));
+                out.push((d.key.clone(), pct));
             }
         }
         out
@@ -53,7 +53,7 @@ mod tests {
     fn once_per_discharge() {
         let mut a = LowBattery::new(Some(20));
         assert_eq!(a.check(&[dev(25, ChargeState::Discharging)]).len(), 0);
-        assert_eq!(a.check(&[dev(20, ChargeState::Discharging)]), vec![("鼠标".to_string(), 20)]);
+        assert_eq!(a.check(&[dev(20, ChargeState::Discharging)]), vec![("k".to_string(), 20)]);
         assert_eq!(a.check(&[dev(15, ChargeState::Discharging)]).len(), 0);
         // 充电后重新计数
         assert_eq!(a.check(&[dev(16, ChargeState::Charging)]).len(), 0);

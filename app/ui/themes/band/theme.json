@@ -1,11 +1,11 @@
 {
   "apiVersion": 1,
   "id": "band",
-  "name": "乐队",
+  "name": "拼贴",
   "author": "Starpivot",
   "version": "1.0.0",
   "license": "GPL-3.0-or-later",
-  "description": "米白纸张、深墨线条，粉黄蓝红少量点缀，演出海报和拼贴风",
+  "description": "米白纸张、深墨线条，少量彩色点缀，手工拼贴风",
   "css": "theme.css",
   "tokens": {
     "paper": "#f5f0e6",
