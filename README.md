@@ -15,6 +15,7 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 - **电量历史和剩余时间**：记录最近 7 天的电量，概览里画出最近 24 小时的曲线和未来 12 小时的预测，并估算还能用多久（充电时估算多久充满）。数据不够时不硬猜。
 - **读数新旧一目了然**：睡眠或关机的设备变灰并显示「读到于 x 分钟前」；按电压换算的电量标「≈」，菜单栏标「~」。
 - **低电量提醒**：系统通知，阈值 10% / 15% / 20% / 30% 可选或关闭，每台设备每次放电只提醒一次。
+- **3D 设备**：主设备图可以显示成 3D，拖动旋转、滚轮缩放、空闲时慢慢自转（可关），灯光页调的颜色和呼吸、彩虹效果会实时映射到模型的发光部位。内置鼠标、键盘、耳机、手柄模型由代码生成；每台设备也可以换成自己的 `.glb` 模型。没有 WebGL 时自动退回图片。在「外观 → 设备展示」切换 3D / 图片。
 - **设备图片**：每台设备都可以换成自己选的图片，读不了时自动退回线稿。
 - **申请支持新设备**：一键复制没识别的设备信息（厂商 ID、产品 ID、产品名、用途页，不含序列号和路径），贴到 issue 里即可。
 - **罗技设备**（HID++ 2.0，Unifying / Bolt / LIGHTSPEED 接收器、蓝牙、USB、G 系列耳机）：电量、DPI、回报率、灯光（常亮 / 呼吸 / 彩虹循环）。设备睡着时保留上次读数并显示为灰色。
@@ -69,6 +70,8 @@ npx tauri build --bundles app   # macOS 只生成 .app
 3. 编译前放进 `app/ui/assets/devices/` 的图（文件名见 `app/ui/js/images.js`）；
 4. 按设备类型画的线稿。图片读不了时也会退回线稿。
 
+3D 模型：内置模型用代码生成，不含任何厂商模型。可以在设备「概览」里「选 3D 模型（.glb）」，只接受 glTF 2.0 二进制，最大 50 MB，按设备保存在数据目录的 `device-models/`，只在本机使用、不会上传或随程序分发。
+
 ## 命令行
 
 ```bash
@@ -87,6 +90,7 @@ cargo run -p periph-cli -- led off
 
 - 罗技 HID++ 部分参考了 [Solaar](https://github.com/pwr-Solaar/Solaar)（GPL-2.0-or-later）和 [libratbag](https://github.com/libratbag/libratbag)（MIT）的公开资料，代码为自行编写。
 - 多品牌架构参考了 [myfinder-device-battery](https://github.com/wushuai0802/myfinder-device-battery)（AGPL-3.0）和 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)（GPL-3.0）的做法，代码为自行编写；`crates/periph/devices/` 里的设备数据取自 myfinder-device-battery，来源见该目录的 README。
+- 3D 渲染使用 [three.js](https://threejs.org/)（MIT），原样放在 `app/ui/vendor/three/`，说明见该目录的 README。
 - 手柄报告格式参考 Linux 内核 `drivers/hid/hid-playstation.c`（GPL-2.0）的公开资料，代码为自行编写。
 - 主题包是数据而非程序，作者可以为自己的主题选择任意许可证（建议 CC-BY-4.0），在 `theme.json` 的 `license` 字段注明。
 - 厂商产品图版权归各厂商，不随本仓库分发。

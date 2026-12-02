@@ -1,14 +1,41 @@
-//! 每台设备自己选的图片（参考 BatteryHub 的 custom_icon：用户选文件，读不了就回到内置图）。
+//! 每台设备自己选的图片和 3D 模型（参考 BatteryHub 的 custom_icon：用户选文件，读不了就回到内置的）。
 //!
-//! 图片复制到数据目录的 `device-images/`，`index.json` 记录「设备 key → 文件名」。
-//! 文件名带时间戳，换图后界面不会拿到浏览器缓存的旧图。
-//! 只接受 PNG / JPEG / GIF / WebP，按文件开头的字节判断格式，不看扩展名；不接受 SVG。
+//! 文件复制到数据目录（图片在 `device-images/`，模型在 `device-models/`），
+//! `index.json` 记录「设备 key → 文件名」。文件名带时间戳，换了之后界面不会拿到缓存的旧文件。
+//! 按文件开头的字节判断格式，不看扩展名：图片只接受 PNG / JPEG / GIF / WebP（不接受 SVG），
+//! 模型只接受二进制 glTF 2.0（.glb）。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// 单张图片最大多少字节。
-pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+/// 存的是什么。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Image,
+    Model,
+}
+
+impl Kind {
+    /// 单个文件最大多少字节。
+    pub fn max_bytes(self) -> usize {
+        match self {
+            Kind::Image => 8 * 1024 * 1024,
+            Kind::Model => 50 * 1024 * 1024,
+        }
+    }
+
+    fn sniff(self, bytes: &[u8]) -> Result<&'static str, String> {
+        match self {
+            Kind::Image => sniff(bytes).ok_or_else(|| "只支持 PNG、JPEG、GIF、WebP 图片".into()),
+            Kind::Model => sniff_model(bytes).ok_or_else(|| "只支持 .glb 格式的 3D 模型（glTF 2.0 二进制）".into()),
+        }
+    }
+}
+
+/// 二进制 glTF：开头是 "glTF"，接着是小端的版本号 2。
+pub fn sniff_model(bytes: &[u8]) -> Option<&'static str> {
+    (bytes.len() >= 12 && &bytes[0..4] == b"glTF" && bytes[4..8] == 2u32.to_le_bytes()).then_some("glb")
+}
 
 /// 按文件头判断图片格式，返回扩展名；不是支持的格式返回 None。
 pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
@@ -32,11 +59,16 @@ pub fn valid_key(key: &str) -> bool {
 
 pub struct Store {
     dir: PathBuf,
+    kind: Kind,
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self::of(dir, Kind::Image)
+    }
+
+    pub fn of(dir: PathBuf, kind: Kind) -> Self {
+        Self { dir, kind }
     }
 
     fn index_path(&self) -> PathBuf {
@@ -64,15 +96,16 @@ impl Store {
             .collect()
     }
 
-    /// 保存一台设备的图片，替换旧的。返回新图片的绝对路径。
+    /// 保存一台设备的图片或模型，替换旧的。返回新文件的绝对路径。
     pub fn set(&self, key: &str, bytes: &[u8]) -> Result<String, String> {
         if !valid_key(key) {
             return Err("设备标识不对".into());
         }
-        if bytes.len() > MAX_BYTES {
-            return Err(format!("图片太大了（最多 {} MB）", MAX_BYTES / 1024 / 1024));
+        let max = self.kind.max_bytes();
+        if bytes.len() > max {
+            return Err(format!("文件太大了（最多 {} MB）", max / 1024 / 1024));
         }
-        let ext = sniff(bytes).ok_or("只支持 PNG、JPEG、GIF、WebP 图片")?;
+        let ext = self.kind.sniff(bytes)?;
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let name = format!("{}-{}.{ext}", periph::model::short_hash(key), periph::model::now());
         std::fs::write(self.dir.join(&name), bytes).map_err(|e| e.to_string())?;
@@ -116,6 +149,24 @@ mod tests {
         assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
         assert_eq!(sniff(b"<svg xmlns="), None);
         assert_eq!(sniff(b""), None);
+        let mut glb = b"glTF".to_vec();
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&[0; 4]);
+        assert_eq!(sniff_model(&glb), Some("glb"));
+        assert_eq!(sniff_model(b"glTF\x01\0\0\0\0\0\0\0"), None); // glTF 1.0 不支持
+        assert_eq!(sniff_model(PNG), None);
+    }
+
+    #[test]
+    fn model_store_rejects_images() {
+        let dir = std::env::temp_dir().join(format!("starpivot-models-{}", std::process::id()));
+        let s = Store::of(dir.clone(), Kind::Model);
+        assert!(s.set("sony:abc", PNG).is_err());
+        let mut glb = b"glTF".to_vec();
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&[0; 8]);
+        assert!(s.set("sony:abc", &glb).unwrap().ends_with(".glb"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

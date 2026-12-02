@@ -10,7 +10,7 @@ export function render(root, ctx) {
   const d = ctx.selected ?? devs[0];
   const i = devs.indexOf(d);
   const pick = (k) => ctx.select(devs[(k + devs.length) % devs.length]);
-  const img = deviceImage(d);
+  const img = deviceImage(d, { hero: true });
   const figure = h("div.sel-figure", {}, img);
   ctx.imageEl = () => figure;
   const low = devs.filter((x) => x.online !== false && isLow(x));
