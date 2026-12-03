@@ -39,7 +39,7 @@
 .sel-pedestal i:nth-child(2) { inset: auto; left: 18%; top: 50%; width: 64%; aspect-ratio: 1; border: 0;
   background: repeating-conic-gradient(color-mix(in srgb, var(--ink) 40%, transparent) 0 6deg, transparent 6deg 12deg);
   -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px)); mask: radial-gradient(closest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
-  transform: translateY(-50%) rotateX(75.52deg) rotate(var(--dev3d-turn, 0deg)); }
+  transform: translateY(-50%) perspective(900px) rotateX(75.52deg) rotate(var(--dev3d-turn, 0deg)); } /* 透视：近处的虚线大、远处小，转动方向不会被看反 */
 .sel-pedestal i:nth-child(3) { inset: -10%; border-width: 1px; opacity: .6; }
 .sel-hp { position: absolute; bottom: 4%; left: 50%; transform: translateX(-50%); width: min(320px, 60%); display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center;
   background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 8px 14px; z-index: 2; } /* 压在 3D 画布（出血部分）上面 */

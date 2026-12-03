@@ -658,10 +658,12 @@ function loop(t) {
 /**
  * 把模型转过的角度交给页面（CSS 变量 --dev3d-turn），底座的虚线转盘跟着同步转：
  * 自动旋转、用鼠标拖动都一样，模型不动转盘也不动。
- * 方向：相机方位角增加 θ 时，转盘用 rotate(-θ)。用 rotate(+θ) 时实际看到转盘和模型反着转（2026-12-03 实机反馈）。
+ * 方向：相机方位角减小 θ（自动旋转、往右拖都是这样）时，模型朝向镜头的一侧往右移；
+ * 放倒的圆环 rotate(-θ) 时离镜头近的那段弧也往右移，所以用 rotate(Δ方位角)。
+ * 以前圆环没有透视，前后两半看不出远近，两种方向都会被看成反的（#11 因此取反过一次，是错的）；现在加了透视，近大远小。
  */
 function publishTurn(v) {
-  const deg = -THREE.MathUtils.radToDeg(v.controls.getAzimuthalAngle() - v.turn0);
+  const deg = THREE.MathUtils.radToDeg(v.controls.getAzimuthalAngle() - v.turn0);
   document.documentElement.style.setProperty("--dev3d-turn", `${deg.toFixed(2)}deg`);
 }
 
