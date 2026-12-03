@@ -1,17 +1,17 @@
 /* 布局「展台」（id: select）的结构样式：主界面（body[data-view=home]）和详情页（body[data-view=device]） */
-/* 有 Windows 自绘标题栏时顶部让出 --titlebar-h，背景（.sel-bg）照样铺到窗口最上面 */
+/* 有自绘标题栏（Windows、macOS）时顶部让出 --titlebar-h，背景（.sel-bg）照样铺到窗口最上面 */
 .sel { position: relative; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; padding-top: var(--titlebar-h); }
 .sel-bg { position: absolute; inset: 0; background: var(--paper); overflow: hidden; }
 .sel-dots { position: absolute; right: 0; top: 0; bottom: 0; width: 45%; background: radial-gradient(circle, color-mix(in srgb, var(--ink) 12%, transparent) 1.6px, transparent 2px) 0 0 / 12px 12px;
   -webkit-mask: linear-gradient(90deg, transparent, #000); mask: linear-gradient(90deg, transparent, #000); }
-.sel-top { position: relative; display: flex; justify-content: space-between; align-items: center; padding: 18px 28px 0; }
+.sel-top { position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: center; padding: 18px 28px 0; }
 .sel-logo { display: flex; align-items: center; gap: 8px; font: 900 22px/1 var(--display); letter-spacing: 3px; }
 .sel-logo span { color: var(--accent); }
 .sel-main { position: relative; display: grid; grid-template-columns: 1fr; gap: 20px; padding: 0 28px; min-height: 0; }
 /* 详情页底下没有设备列表，留一点底边距，展示区（和主题贴在它后面的装饰）不贴着窗口底边 */
 .sel-main.sel-detail { grid-template-columns: 1fr minmax(360px, 420px); padding-bottom: 22px; }
 .sel-stage { position: relative; display: grid; grid-template-columns: 50px 1fr 50px; align-items: center; min-height: 0; }
-.sel-arrow { width: 46px; height: 46px; border-radius: 50%; border: 1.5px solid var(--ink); background: var(--panel); font-size: 26px; line-height: 1; transition: transform .15s; }
+.sel-arrow { position: relative; z-index: 2; width: 46px; height: 46px; border-radius: 50%; border: 1.5px solid var(--ink); background: var(--panel); font-size: 26px; line-height: 1; transition: transform .15s; }
 .sel-arrow:hover { transform: scale(1.08); }
 .sel-hero { position: relative; height: 100%; display: grid; place-items: center; animation: sel-in .4s cubic-bezier(.2, .8, .2, 1); }
 @keyframes sel-in { from { opacity: 0; transform: translateX(24px); } }
@@ -21,6 +21,10 @@
 .sel-name h1 { margin: 6px 0 0; font-size: clamp(28px, 3.6vw, 44px); font-weight: 900; letter-spacing: 2px; line-height: 1.25; }
 .sel-name p { margin: 0; color: var(--muted); font-weight: 600; }
 /* 主设备图跟着窗口变大（大窗口不再显得很小），同时受窗口高度限制，不会把舞台撑出去 */
+/* 3D 画布铺满整个页面（.sel 带 data-3d-layer，见 base.css 的 .dev-3d-canvas），在设备图上面（z-index: 1，排在后面）；
+   顶栏、名字、箭头、电量卡、设置面板、设备列表都压在它上面（z-index: 2）。
+   画布跟设备图一样有滑入和上下浮动的动画（每次重画页面画布都会重新挂上，动画从头开始） */
+.sel > .dev-3d-canvas { z-index: 1; animation: sel-in .4s cubic-bezier(.2, .8, .2, 1), bob 3.2s ease-in-out infinite; }
 .sel-figure { position: relative; z-index: 1; width: min(max(380px, 32vw), 62%, calc((100vh - 400px) * 4 / 3)); aspect-ratio: 4 / 3; margin: 70px 0 40px; animation: bob 3.2s ease-in-out infinite; }
 .sel-figure:has([data-type=keyboard]) { width: min(max(560px, 44vw), 80%, calc((100vh - 400px) * 8 / 3)); aspect-ratio: 8 / 3; }
 .sel-figure .dev-img { width: 100%; height: 100%; }
@@ -31,30 +35,47 @@
 .sel-pedestal i:nth-child(1) { background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 35%, transparent), transparent); }
 /* 转盘：一个正圆的虚线环放倒在地面上（rotateX 75.5° 正好压成和底座一样的 4:1 椭圆），在这个平面里转。
    转的角度 --dev3d-turn 由 3D 视图每帧给出（device3d.js），和模型同步：模型自转、被拖动时跟着转，模型不动它也不动。 */
-.sel-pedestal i:nth-child(2) { inset: auto; left: 18%; top: 50%; width: 64%; aspect-ratio: 1; border-width: 1.5px; border-style: dashed;
-  border-color: color-mix(in srgb, var(--ink) 30%, transparent); transform: translateY(-50%) rotateX(75.52deg) rotate(var(--dev3d-turn, 0deg)); }
+/* 虚线不用 border: dashed（线段只有线宽的几倍长，压扁后密成一片），改成 30 段等长的弧：锥形渐变切段，径向遮罩只留外圈 3px（放倒后前后两段被压到约 1px） */
+.sel-pedestal i:nth-child(2) { inset: auto; left: 18%; top: 50%; width: 64%; aspect-ratio: 1; border: 0;
+  background: repeating-conic-gradient(color-mix(in srgb, var(--ink) 40%, transparent) 0 6deg, transparent 6deg 12deg);
+  -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px)); mask: radial-gradient(closest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+  transform: translateY(-50%) rotateX(75.52deg) rotate(var(--dev3d-turn, 0deg)); }
 .sel-pedestal i:nth-child(3) { inset: -10%; border-width: 1px; opacity: .6; }
 .sel-hp { position: absolute; bottom: 4%; left: 50%; transform: translateX(-50%); width: min(320px, 60%); display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center;
-  background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 8px 14px; }
+  background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 8px 14px; z-index: 2; } /* 压在 3D 画布（出血部分）上面 */
 .sel-hp > span { font: 900 11px var(--display); letter-spacing: 1px; color: var(--muted); }
-.sel-hp .battery { grid-template-columns: 1fr auto; gap: 2px 10px; }
+.sel-hp .battery { grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; } /* 电量条（10px）和数字（16px）按中线对齐，不然电量条贴着这一行的顶 */
 .sel-hp .battery-num { font-size: 16px; order: 2; }
 .sel-hp .battery-sub { display: none; }
 .sel-hp .battery-eta { display: none; } /* 电量卡片只留一行；预估时长在详情页概览里 */
+/* 没有电量读数的设备：不要「BATTERY」标签和空电量条，卡片里只写「有线连接」 */
+.sel-hp:has([data-state~=no-battery]) { grid-template-columns: 1fr; justify-items: center; }
+.sel-hp:has([data-state~=no-battery]) > span { display: none; }
 .sel-back { position: relative; z-index: 2; }
 /* 设置面板用满中间那一行的高度，放得下就不出滚动条 */
-.sel-panel { align-self: center; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 0 20px 20px; box-shadow: var(--shadow); }
+.sel-panel { position: relative; z-index: 2; align-self: center; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 0 20px 20px; box-shadow: var(--shadow); }
 .sel-tabs { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; padding: 16px 0 12px; background: var(--panel); }
 .sel-tabs button { border: 1.5px solid transparent; background: none; color: var(--muted); font-weight: 900; padding: 5px 14px; border-radius: var(--radius); }
 .sel-tabs button[data-state~=selected] { background: var(--ink); color: var(--panel); }
-.sel-roster { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 18px 26px; padding: 10px 28px 22px; }
-.sel-slot { border: 0; background: none; display: grid; justify-items: center; gap: 4px; padding: 0; color: inherit; }
+/* 底部设备列表（转盘式，见 select.js 的 roster）：每格一样宽，位置、大小、透明度、虚化都由脚本按离正中间几格写在内联样式上，
+   切换时用 Web Animations 滑动。两头再加一层遮罩淡出 */
+.sel-roster { position: relative; z-index: 2; height: 196px; width: min(100%, 896px); margin: 0 auto;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); }
+.sel-slot { position: absolute; top: 22px; left: 50%; width: 116px; border: 0; background: none; display: grid; justify-items: center; gap: 4px; padding: 0; color: inherit;
+  transform-origin: 50% 40%; will-change: transform, opacity; }
+.sel-slot[data-dist="0"] { z-index: 1; }
+.sel-slot[data-dist="3"], .sel-slot[data-dist="4"] { pointer-events: none; }
+/* 格子本身的透明度由转盘控制（内联样式），离线变淡改到里面两块上，不然会被盖掉 */
+.sel-slot[data-state~=offline] > * { opacity: .6; }
+.sel-dbox { width: 92px; height: 92px; display: grid; place-items: center; will-change: transform; }
+/* align-content: start：没有电量条的那格（有线设备）内容也从顶上排，名字和其他格对齐 */
+.sel-slot-text { display: grid; justify-items: center; align-content: start; gap: 4px; will-change: transform; }
 .sel-diamond { width: 60px; height: 60px; transform: rotate(45deg); border-radius: 10px; background: var(--panel); border: 1.5px solid var(--ink); display: grid; place-items: center; overflow: hidden; transition: .2s; }
 .sel-diamond-in { width: 120%; height: 120%; transform: rotate(-45deg); padding: 10px; }
 .sel-diamond-in .dev-img { width: 100%; height: 100%; }
 .sel-slot:hover .sel-diamond { transform: rotate(45deg) translate(-3px, -3px); }
 .sel-slot[data-state~=selected] .sel-diamond { box-shadow: 4px 4px 0 var(--accent); }
-.sel-slot-name { font-weight: 900; font-size: 12px; margin-top: 6px; }
+.sel-slot-name { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 900; font-size: 12px; margin-top: 6px; }
 .sel-slot-pct { font: 800 13px var(--display); }
 .sel-slot[data-state~=low-battery] .sel-slot-pct { color: var(--bad); }
 .sel-slot-bar { width: 52px; height: 5px; border-radius: 3px; background: var(--paper-2); overflow: hidden;
@@ -65,6 +86,7 @@
 @media (max-height: 760px) {
   .sel-top { padding-top: 10px; }
   .sel-figure { margin: 56px 0 26px; }
-  .sel-roster { padding: 4px 28px 12px; }
+  .sel-roster { height: 178px; }
+  .sel-slot { top: 14px; }
   .sel-tabs { padding: 10px 0 8px; }
 }

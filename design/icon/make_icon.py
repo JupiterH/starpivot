@@ -29,11 +29,18 @@ SCHEMES = {
                   sats=["#ffd36e", "#8fc1ff", "#7fdcc4", "#f27d7d", "#c9b8ff"]),
     # 晨曦渐变：浅色，粉只在中心
     "dawn": dict(bg=("#fdf6ef", "#e9e7f6"), ring="#3a3a55", line="#3a3a55", star="#ec8fb8", glow="#f6b7d2",
-                 sats=["#e6b84c", "#5b8def", "#4fb39a", "#df5a5e", "#8b7cf0"]),
+                 sats=["#e6b84c", "#3a9cf0", "#4fb39a", "#df5a5e", "#9a6cf0"]),  # v5：蓝偏天蓝、紫偏紫罗兰，色相差 28° → 53°
     # 米白纸张：和内置主题配色一致
     "paper": dict(bg=("#f7f2e8", "#efe7d8"), ring="#2a2930", line="#2a2930", star="#ec9bbd", glow="#ec9bbd",
                   sats=["#f2c84b", "#4f8fd1", "#5fae9e", "#df5a5e", "#8b7cf0"]),
 }
+
+
+# 周围五个点（设备）：（角度，离中心的距离，半径），按铺满 1024 画布的托盘图标给出；角度 0 在右、顺时针。
+# 每隔 72° 一个（不会全都避开星芒：总有两个点离星尖只差 9°），这两个点放远一点、小一点，不贴着星尖；
+# 大小、远近错开一点，不显得呆板。主图标按 DOTS_SCALE 缩进圆角方块里。
+DOTS = [(27, 385, 88), (99, 432, 66), (171, 432, 72), (243, 385, 80), (315, 390, 76)]
+DOTS_SCALE = 0.68  # 托盘图标铺满 1024，主图标主体只有 824，还要留边
 
 
 def hex2rgb(h, a=255):
@@ -95,43 +102,38 @@ def make_windows(name="dawn"):
 
 
 def render(name):
-    """按方案画出超采样（N×N）的图标。"""
+    """按方案画出超采样（N×N）的图标。
+
+    v5：和菜单栏图标统一构图：去掉轨道圈和连线，小圆不描边；星放大（195 → 231）、星心白点放大（16 → 39），
+    周围五个点按 DOTS 排布。
+    """
     c = SCHEMES[name]
     cx = cy = N / 2
+    k = DOTS_SCALE
     img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     img.paste(gradient(*c["bg"]), (0, 0), body_mask())
 
+    # 中心四角星的光晕（v2：透明度 150 → 120；v5：跟着星放大，190 → 210）
+    glow = Image.new("RGBA", (N, N), hex2rgb(c["glow"], 0))  # 透明部分也用光晕色，模糊时不发灰
+    ImageDraw.Draw(glow).ellipse([cx - 210 * S, cy - 210 * S, cx + 210 * S, cy + 210 * S], fill=hex2rgb(c["glow"], 120))
+    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(70 * S)))
+
+    # 周围五个点（设备）
     art = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     d = ImageDraw.Draw(art)
-    R = 268 * S  # 轨道半径
-    # 轨道：一整圈细线（v2：删掉了外面那圈虚线环，小尺寸下它是噪点）
-    d.ellipse([cx - R, cy - R, cx + R, cy + R], outline=hex2rgb(c["ring"], 210), width=7 * S)
-
-    # 轨道上的小星（设备），连线指向中心
-    angles = [-62, 22, 96, 158, 232]
-    sizes = [30, 24, 34, 22, 26]
-    for ang, sz, col in zip(angles, sizes, c["sats"]):
+    for (ang, dist, r), col in zip(DOTS, c["sats"]):
         t = math.radians(ang)
-        x, y = cx + R * math.cos(t), cy + R * math.sin(t)
-        # 连线：从小星到中心星外缘，留出空隙
-        gap0, gap1 = (sz + 18) * S, 150 * S
-        x0, y0 = x - gap0 * math.cos(t), y - gap0 * math.sin(t)
-        x1, y1 = cx + gap1 * math.cos(t), cy + gap1 * math.sin(t)
-        d.line([x0, y0, x1, y1], fill=hex2rgb(c["line"], 140), width=5 * S)
-        d.ellipse([x - sz * S, y - sz * S, x + sz * S, y + sz * S], fill=hex2rgb(col), outline=hex2rgb(c["ring"]), width=5 * S)
-
-    # 中心四角星的光晕（v2：透明度 150 → 120，星尖不再把粉洇到轨道上）
-    glow = Image.new("RGBA", (N, N), hex2rgb(c["glow"], 0))  # 透明部分也用光晕色，模糊时不发灰
-    ImageDraw.Draw(glow).ellipse([cx - 190 * S, cy - 190 * S, cx + 190 * S, cy + 190 * S], fill=hex2rgb(c["glow"], 120))
-    glow = glow.filter(ImageFilter.GaussianBlur(70 * S))
-    img.alpha_composite(glow)
+        dist, r = dist * k, r * k
+        x, y = cx + dist * S * math.cos(t), cy + dist * S * math.sin(t)
+        d.ellipse([x - r * S, y - r * S, x + r * S, y + r * S], fill=hex2rgb(col))
     img.alpha_composite(art)
 
-    # 中心四角星：只要主星（v2：215 → 195，离轨道留出呼吸空间；v3：去掉了斜 45° 的小副星，曲面上的四个小尖角没了）
+    # 中心四角星和星心白点
     star = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     sd = ImageDraw.Draw(star)
-    sd.polygon(sparkle(cx, cy, 195 * S, p=3.4), fill=hex2rgb(c["star"]))
-    sd.ellipse([cx - 16 * S, cy - 16 * S, cx + 16 * S, cy + 16 * S], fill=(255, 255, 255, 240))
+    sd.polygon(sparkle(cx, cy, 340 * k * S, p=3.0), fill=hex2rgb(c["star"]))
+    hr = 58 * k
+    sd.ellipse([cx - hr * S, cy - hr * S, cx + hr * S, cy + hr * S], fill=(255, 255, 255, 240))
     img.alpha_composite(star)
 
     # 主体边缘内描一圈极淡的高光，增加质感
@@ -145,35 +147,27 @@ def render(name):
 
 
 def make_tray():
-    """菜单栏 / 托盘用的单色模板图标：四角星 + 轨道圈 + 连线 + 卫星小圆，纯黑，系统按深浅菜单栏自己上色。
+    """菜单栏 / 托盘用的单色模板图标：中心四角星（带透明小孔）+ 周围五个小圆，纯黑，系统按深浅菜单栏自己上色。
 
     用法：macOS 上 TrayIconBuilder 配 .icon_as_template(true)；Windows 托盘直接用这个当 16px 图标。
-    v2：轨道圈更细（22 → 12），加了连线和卫星小圆；线和圆都比主图标粗一档，不然小尺寸下看不见。
+    v2：轨道圈更细（22 → 12），加了连线和卫星小圆。
+    v4：菜单栏里只有 18pt（36px）高，v3 的线和小圆在那里不到 1px，看不清，整体放大加粗。
+    v5：简化：去掉轨道圈和连线，只留星和五个点；星放大（250 → 340），中心孔放大（22 → 58）。
+        五个点的排布见 DOTS（主图标也用它）。
     """
     cx = cy = N / 2
     img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     black = (0, 0, 0, 255)
-    R = 300 * S
-    d.ellipse([cx - R, cy - R, cx + R, cy + R], outline=black, width=12 * S)
-
-    # 卫星小圆和连线：角度、大小和主图标一致，线宽加粗到 10*S
-    angles = [-62, 22, 96, 158, 232]
-    sizes = [30, 24, 34, 22, 26]
-    for ang, sz in zip(angles, sizes):
+    for ang, dist, r in DOTS:
         t = math.radians(ang)
-        x, y = cx + R * math.cos(t), cy + R * math.sin(t)
-        gap0, gap1 = (sz + 12) * S, 140 * S
-        x0, y0 = x - gap0 * math.cos(t), y - gap0 * math.sin(t)
-        x1, y1 = cx + gap1 * math.cos(t), cy + gap1 * math.sin(t)
-        d.line([x0, y0, x1, y1], fill=black, width=10 * S)
-        d.ellipse([x - sz * S, y - sz * S, x + sz * S, y + sz * S], fill=black)
+        x, y = cx + dist * S * math.cos(t), cy + dist * S * math.sin(t)
+        d.ellipse([x - r * S, y - r * S, x + r * S, y + r * S], fill=black)
 
-    # 中心四角星：只要主星（v3：去掉了斜 45° 的小副星，曲面上的四个小尖角没了，星星更干净）
-    d.polygon(sparkle(cx, cy, 250 * S, p=3.4), fill=black)
-    # 中心挖一个透明小圆，星星在深色菜单栏上也有层次
+    d.polygon(sparkle(cx, cy, 340 * S, p=3.0), fill=black)
+    # 中心挖一个透明小圆，对应主图标星心的白点
     hole = Image.new("L", (N, N), 0)
-    ImageDraw.Draw(hole).ellipse([cx - 22 * S, cy - 22 * S, cx + 22 * S, cy + 22 * S], fill=255)
+    ImageDraw.Draw(hole).ellipse([cx - 58 * S, cy - 58 * S, cx + 58 * S, cy + 58 * S], fill=255)
     img.putalpha(Image.composite(Image.new("L", (N, N), 0), img.split()[3], hole))
     out = img.resize((1024, 1024), Image.LANCZOS)
     path = OUT / "icon-tray-template.png"
@@ -182,6 +176,10 @@ def make_tray():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["tray"]:
+        make_tray()
+        print("icon-tray-template.png（拷到 app/src-tauri/icons/）")
+        sys.exit()
     if sys.argv[1:] == ["windows"]:
         make_windows("dawn")
         print("icon-dawn-windows.png, app/src-tauri/icons/icon.ico")

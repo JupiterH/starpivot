@@ -8,8 +8,15 @@ import * as THREE from "../vendor/three/build/three.module.js";
 import { OrbitControls } from "../vendor/three/addons/controls/OrbitControls.js";
 import { RoundedBoxGeometry } from "../vendor/three/addons/geometries/RoundedBoxGeometry.js";
 import { RoomEnvironment } from "../vendor/three/addons/environments/RoomEnvironment.js";
+import { mergeVertices } from "../vendor/three/addons/utils/BufferGeometryUtils.js";
 
 let V = null; // 唯一的查看器
+
+// 画布铺满整个页面（容器所在的、带 data-3d-layer 的祖先；没有就是容器自己），模型怎么转、怎么拖都不会被切掉。
+// 取景仍按设备图容器算（frame），再用离轴投影（setViewOffset）把容器那一块对到画布上的同一位置，
+// 所以模型的大小、位置和画布只有容器大时一样。
+// 画布不接收鼠标（CSS pointer-events: none），拖动由容器接收，不会挡住页面上的按钮和文字。
+const BASE_FOV = 30;
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const css = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -32,7 +39,7 @@ function createViewer() {
   glowLight.position.set(0, -0.1, 0);
   scene.add(key, rim, glowLight, new THREE.HemisphereLight(0xffffff, 0x888888, 0.6));
 
-  const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 100);
+  const camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.05, 100);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.enablePan = false;
@@ -46,7 +53,7 @@ function createViewer() {
 
   const v = {
     renderer, scene, camera, controls, glowLight, shadow,
-    root: null, glowMats: [], softMats: [], model: null, d: null, container: null, resize: null,
+    root: null, glowMats: [], softMats: [], model: null, d: null, container: null, resize: null, innerAspect: 1, layer: null, view: null,
     autoRotate: false, running: false, dirty: true, interacting: false, lastFrame: 0, prevT: 0, turn0: 0,
   };
   controls.addEventListener("change", () => { v.dirty = true; kick(); });
@@ -59,9 +66,8 @@ function createViewer() {
 function contactShadow() {
   const c = Object.assign(document.createElement("canvas"), { width: 128, height: 128 });
   const g = c.getContext("2d");
-  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 64);
-  grad.addColorStop(0, "rgba(0,0,0,.32)");
-  grad.addColorStop(1, "rgba(0,0,0,0)");
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  for (const [t, a] of [[0, 0.22], [0.35, 0.16], [0.65, 0.06], [1, 0]]) grad.addColorStop(t, `rgba(0,0,0,${a})`);
   g.fillStyle = grad;
   g.fillRect(0, 0, 128, 128);
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
@@ -223,33 +229,63 @@ function mouseModel(m) {
   return { group: g, glow: [glowA, glowB] };
 }
 
+// 87 键（TKL，ANSI）布局：每排是 [宽度(u), …]，负数表示空出这么宽。主键区 15u，隔 0.25u 是 3u 宽的编辑键区；
+// 功能键排和数字排之间空 0.5u。数一数：16 + 17 + 17 + 13 + 13 + 11 = 87；主键区每排都是 15u。
+const TKL = [
+  [1, -1, 1, 1, 1, 1, -0.5, 1, 1, 1, 1, -0.5, 1, 1, 1, 1, -0.25, 1, 1, 1],          // Esc  F1–F12  PrtSc ScrLk Pause
+  null,                                                                              // 空 0.5u
+  [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, -0.25, 1, 1, 1],                        // ` 1–0 - = Backspace  Ins Home PgUp
+  [1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1.5, -0.25, 1, 1, 1],                    // Tab Q–] \  Del End PgDn
+  [1.75, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2.25],                                     // Caps A–' Enter（A–' 是 11 个）
+  [2.25, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2.75, -1.25, 1],                              // Shift Z–/ Shift  ↑
+  [1.25, 1.25, 1.25, 6.25, 1.25, 1.25, 1.25, 1.25, -0.25, 1, 1, 1],                  // Ctrl Win Alt 空格 Alt Win Menu Ctrl  ← ↓ →
+];
+
 function keyboardModel(m) {
   const g = new THREE.Group();
-  const W = 3.7, D = 1.3;
+  const u = 0.19, capGap = 0.032, capH = 0.09, rowGap = 0.5;
+  const cols = 18.25, rowsU = TKL.filter(Boolean).length + rowGap; // 18.25u × 6.5u
+  const pad = 0.11;
+  const W = cols * u + pad * 2, D = rowsU * u + pad * 2;
   const base = new THREE.Mesh(new RoundedBoxGeometry(W, 0.16, D, 3, 0.06), m.body);
   g.add(base);
-  // 键帽：普通键用实例化网格，一次画完
-  const cols = 15, rows = 5, pitch = 0.235, cap = 0.2;
+
+  // 算出每个键的位置，按宽度分组：同宽的键用一个实例化网格一次画完（圆角不会因为拉伸变形）
+  const byWidth = new Map();
+  let z = -rowsU * u / 2;
+  for (const row of TKL) {
+    if (!row) { z += rowGap * u; continue; }
+    let x = -cols * u / 2;
+    for (const w of row) {
+      if (w > 0) {
+        if (!byWidth.has(w)) byWidth.set(w, []);
+        byWidth.get(w).push([x + (w * u) / 2, z + u / 2]);
+      }
+      x += Math.abs(w) * u;
+    }
+    z += u;
+  }
   const keyMat = m.light.clone();
   keyMat.emissive = new THREE.Color(0x000000);
-  const keys = new THREE.InstancedMesh(new RoundedBoxGeometry(cap, 0.09, cap, 2, 0.03), keyMat, cols * (rows - 1) + 8);
   const mtx = new THREE.Matrix4();
-  let n = 0;
-  const x0 = -((cols - 1) * pitch) / 2, z0 = -((rows - 1) * pitch) / 2;
-  for (let r = 0; r < rows - 1; r++) {
-    for (let c = 0; c < cols; c++) keys.setMatrixAt(n++, mtx.makeTranslation(x0 + c * pitch, 0.12, z0 + r * pitch));
+  for (const [w, list] of byWidth) {
+    const mesh = new THREE.InstancedMesh(new RoundedBoxGeometry(w * u - capGap, capH, u - capGap, 2, 0.028), keyMat, list.length);
+    list.forEach(([x, zz], i) => mesh.setMatrixAt(i, mtx.makeTranslation(x, 0.12, zz)));
+    g.add(mesh);
   }
-  // 最下一排：左右各四个键，中间是空格键（单独一块，占 7 个键宽）
-  for (const c of [0, 1, 2, 3, 11, 12, 13, 14]) keys.setMatrixAt(n++, mtx.makeTranslation(x0 + c * pitch, 0.12, z0 + (rows - 1) * pitch));
-  g.add(keys);
-  const space = new THREE.Mesh(new RoundedBoxGeometry(pitch * 7 - 0.035, 0.09, cap, 2, 0.03), keyMat);
-  space.position.set(x0 + 7 * pitch, 0.12, z0 + (rows - 1) * pitch);
-  g.add(space);
-  // 底部灯带
+
+  // 底部灯带：沿底边一圈细灯条，收在外壳下沿（原来是一块比外壳还大的薄板，亮灯时像垫了一块粉色底板）
   const glowB = m.glow();
-  const strip = new THREE.Mesh(new RoundedBoxGeometry(W + 0.02, 0.03, D + 0.02, 2, 0.015), glowB);
-  strip.position.y = -0.085;
-  g.add(strip);
+  const hw = W / 2 - 0.02, hd = D / 2 - 0.02, cr = 0.05;
+  const edge = [];
+  for (const [cx, cz, a0] of [[hw - cr, hd - cr, 0], [-(hw - cr), hd - cr, Math.PI / 2], [-(hw - cr), -(hd - cr), Math.PI], [hw - cr, -(hd - cr), Math.PI * 1.5]]) {
+    for (let i = 0; i <= 8; i++) {
+      const t = a0 + (i / 8) * (Math.PI / 2);
+      edge.push(new THREE.Vector3(cx + cr * Math.cos(t), -0.078, cz + cr * Math.sin(t)));
+    }
+  }
+  const curve = new THREE.CatmullRomCurve3(edge, true, "centripetal");
+  g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 240, 0.012, 8, true), glowB));
   g.rotation.x = 0.06;
   // 键帽背光也跟着灯效发光（亮度低一些）
   return { group: g, glow: [glowB], soft: [keyMat] };
@@ -280,43 +316,134 @@ function headsetModel(m) {
   return { group: g, glow: glows };
 }
 
+// ---- 手柄：常见的「两侧握把」造型（参照 Xbox 手柄的比例，不含任何厂商标志） ----
+// 俯视轮廓挤出后加大圆角，再把顶面拱起、两侧握把往下弯，得到一整块曲面外壳；
+// 摇杆、十字键、按键都用射线落到外壳表面上，顺着曲面法线摆，不会悬空、也不会伸出外壳。
+// 坐标：x 向右，-z 是远离使用者的一侧（肩键那边），+z 是握把那边，+y 向上。
+
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+function gamepadShell() {
+  // 俯视轮廓（右半边，第二个坐标是 -z），每段是 [控制点 1, 控制点 2, 终点]；左半边镜像
+  const start = [0, 0.6];
+  const segs = [
+    [[0.35, 0.6], [0.55, 0.68], [0.78, 0.66]],    // 肩部
+    [[1.02, 0.64], [1.17, 0.5], [1.22, 0.3]],     // 外侧上角
+    [[1.28, 0.08], [1.4, -0.25], [1.36, -0.55]],  // 外侧往下到握把
+    [[1.33, -0.85], [1.2, -1.04], [1.02, -1.02]], // 握把底
+    [[0.84, -1.0], [0.74, -0.8], [0.66, -0.66]],  // 握把内侧
+    [[0.52, -0.46], [0.25, -0.4], [0, -0.42]],    // 中间下沿
+  ];
+  const shape = new THREE.Shape();
+  shape.moveTo(...start);
+  for (const [c1, c2, p] of segs) shape.bezierCurveTo(...c1, ...c2, ...p);
+  // 左半边：倒着走回去、x 取反（每段的起点是上一段的终点）
+  for (let i = segs.length - 1; i >= 0; i--) {
+    const [c1, c2] = segs[i];
+    const from = i ? segs[i - 1][2] : start;
+    shape.bezierCurveTo(-c2[0], c2[1], -c1[0], c1[1], -from[0], from[1]);
+  }
+  let geo = new THREE.ExtrudeGeometry(shape, { depth: 0.18, bevelEnabled: true, bevelThickness: 0.16, bevelSize: 0.15, bevelSegments: 8, curveSegments: 40 });
+  geo.rotateX(-Math.PI / 2); // 轮廓平放：挤出方向朝上
+  geo.translate(0, -0.09, 0);
+  // 合并重复顶点，变形后法线是平滑的（不然每个三角形一个面）
+  geo.deleteAttribute("normal");
+  geo.deleteAttribute("uv");
+  geo = mergeVertices(geo, 1e-4);
+  const p = geo.attributes.position, v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const t = (v.y + 0.25) / 0.5; // 0 底面 → 1 顶面
+    // 顶面中间拱起
+    const bump = Math.max(0, 1 - (v.x / 1.45) ** 2) * Math.max(0, 1 - ((v.z + 0.05) / 1.05) ** 2);
+    v.y += 0.1 * t * bump;
+    // 握把往下弯，尾部更厚一点
+    const grip = smooth(-0.05, 0.85, v.z) * smooth(0.45, 1.1, Math.abs(v.x));
+    v.y -= 0.22 * grip + 0.06 * grip * (1 - t);
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function gamepadModel(m) {
   const g = new THREE.Group();
-  // 外形：和 2D 线稿同一条轮廓，挤出成实体
-  const s = new THREE.Shape();
-  s.moveTo(-0.5, 0.56);
-  s.lineTo(0.5, 0.56);
-  s.bezierCurveTo(0.95, 0.56, 1.1, 0.25, 1.28, -0.2);
-  s.bezierCurveTo(1.42, -0.62, 1.32, -0.86, 1.08, -0.86);
-  s.bezierCurveTo(0.86, -0.86, 0.7, -0.5, 0.5, -0.4);
-  s.lineTo(-0.5, -0.4);
-  s.bezierCurveTo(-0.7, -0.5, -0.86, -0.86, -1.08, -0.86);
-  s.bezierCurveTo(-1.32, -0.86, -1.42, -0.62, -1.28, -0.2);
-  s.bezierCurveTo(-1.1, 0.25, -0.95, 0.56, -0.5, 0.56);
-  const geo = new THREE.ExtrudeGeometry(s, { depth: 0.22, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 6, curveSegments: 32 });
-  geo.center();
-  const body = new THREE.Mesh(geo, m.body);
-  body.rotation.x = -Math.PI / 2;
+  const body = new THREE.Mesh(gamepadShell(), m.body);
   g.add(body);
-  const top = 0.2;
-  for (const [x, z] of [[-0.55, 0.05], [0.35, 0.32]]) {
-    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.1, 32), m.trim);
-    stick.position.set(x, top + 0.03, z);
-    g.add(stick);
+  g.updateMatrixWorld(true);
+
+  // 把零件落到外壳表面 (x, z) 处，顺着表面法线摆正；lift 是离表面的高度
+  const ray = new THREE.Raycaster(), down = new THREE.Vector3(0, -1, 0), up = new THREE.Vector3(0, 1, 0);
+  const place = (obj, x, z, lift = 0) => {
+    ray.set(new THREE.Vector3(x, 5, z), down);
+    const hit = ray.intersectObject(body)[0];
+    const n = hit ? hit.face.normal.clone().transformDirection(body.matrixWorld) : up.clone();
+    obj.quaternion.setFromUnitVectors(up, n);
+    obj.position.copy(hit ? hit.point : new THREE.Vector3(x, 0.3, z)).addScaledVector(n, lift);
+    g.add(obj);
+    return obj;
+  };
+
+  // 摇杆：深色浅圆座 + 白色短杆、帽子和防滑边（白色和键盘键帽同一种材质）
+  const well = m.body.clone();
+  well.color.offsetHSL(0, 0, -0.04);
+  const stick = () => {
+    const s = new THREE.Group();
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.21, 0.02, 40), well);
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.1, 20), m.light);
+    stem.position.y = 0.05;
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.145, 0.05, 40), m.light);
+    cap.position.y = 0.12;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.02, 10, 40), m.light);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 0.145;
+    s.add(base, stem, cap, rim);
+    return s;
+  };
+  place(stick(), -0.7, -0.1);
+  place(stick(), 0.4, 0.27);
+
+  // 十字键：深色浅圆座 + 白色十字
+  const dpad = new THREE.Group();
+  dpad.add(new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.02, 40), well));
+  for (const r of [0, Math.PI / 2]) {
+    const arm = new THREE.Mesh(new RoundedBoxGeometry(0.28, 0.05, 0.09, 2, 0.02), m.light);
+    arm.rotation.y = r;
+    arm.position.y = 0.035;
+    dpad.add(arm);
   }
-  for (const [x, z] of [[0.75, -0.18], [0.9, -0.04], [0.6, -0.04], [0.75, 0.1]]) {
-    const btn = new THREE.Mesh(new THREE.SphereGeometry(0.06, 20, 12), m.light);
-    btn.position.set(x, top, z);
-    g.add(btn);
+  place(dpad, -0.4, 0.27);
+
+  // 四个功能键（上黄、右红、左蓝、下绿，用主题调色板）
+  const btnGeo = new THREE.SphereGeometry(0.076, 24, 12);
+  btnGeo.scale(1, 0.55, 1);
+  const tint = (v, fb) => new THREE.MeshStandardMaterial({ color: new THREE.Color(css(v, fb)), roughness: 0.35 });
+  for (const [dx, dz, col, fb] of [[0, -0.15, "--palette-2", "#e6b84c"], [0.15, 0, "--palette-4", "#e0605f"],
+    [-0.15, 0, "--palette-3", "#5b8def"], [0, 0.15, "--palette-5", "#4fb39a"]]) {
+    place(new THREE.Mesh(btnGeo, tint(col, fb)), 0.7 + dx, -0.1 + dz, 0.014);
   }
-  const dpad = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.05, 0.1, 2, 0.02), m.trim);
-  dpad.position.set(-0.3, top, 0.32);
-  g.add(dpad, dpad.clone().rotateY(Math.PI / 2));
-  // 灯条
+
+  // 中间：主页键（外圈发光，跟着灯效）、两个小功能键、分享键
   const gm = m.glow();
-  const bar = new THREE.Mesh(new RoundedBoxGeometry(0.7, 0.03, 0.08, 2, 0.015), gm);
-  bar.position.set(0, top - 0.01, -0.42);
-  g.add(bar);
+  const home = new THREE.Group();
+  home.add(new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.1, 0.035, 36), m.light));
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.013, 10, 48), gm);
+  ring.rotation.x = Math.PI / 2;
+  home.add(ring);
+  place(home, 0, -0.36, 0.005);
+  for (const x of [-0.2, 0.2]) place(new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.04, 0.03, 24), m.trim), x, -0.1, 0.005);
+  place(new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.03, 0.045, 2, 0.012), m.trim), 0, 0.06, 0.005);
+
+  // 肩键和扳机：沿上边缘两侧，和外壳同色（灰色的话从正面看像在上沿冒出两只角）
+  for (const sx of [-1, 1]) {
+    const bumper = new THREE.Mesh(new RoundedBoxGeometry(0.62, 0.09, 0.13, 3, 0.04), well);
+    bumper.position.set(sx * 0.74, 0.03, -0.74);
+    bumper.rotation.y = sx * 0.2;
+    const trigger = new THREE.Mesh(new RoundedBoxGeometry(0.4, 0.15, 0.2, 3, 0.06), m.body);
+    trigger.position.set(sx * 0.8, -0.06, -0.66);
+    trigger.rotation.y = sx * 0.2;
+    g.add(trigger, bumper);
+  }
   return { group: g, glow: [gm] };
 }
 
@@ -365,6 +492,61 @@ function dispose(obj) {
 }
 
 /**
+ * 投影：容器（w×h，在画布里的位置 x,y）里看到的画面和视角 BASE_FOV、宽高比 w/h 的普通相机一样，
+ * 画布其余部分接着往外画。做法是以容器中心为主点，虚拟一块对称的大画面（Wv×Hv），画布是其中一块（setViewOffset）。
+ */
+function project(v) {
+  const c = v.camera;
+  const { W, H, x, y, w, h } = v.view ?? { W: 1, H: 1, x: 0, y: 0, w: 1, h: 1 };
+  const t = Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2));
+  const cx = x + w / 2, cy = y + h / 2;
+  const Wv = 2 * Math.max(cx, W - cx), Hv = 2 * Math.max(cy, H - cy);
+  c.fov = THREE.MathUtils.radToDeg(2 * Math.atan((t * Hv) / h));
+  c.aspect = Wv / Hv;
+  c.setViewOffset(Wv, Hv, Wv / 2 - cx, Hv / 2 - cy, W, H);
+  c.updateProjectionMatrix();
+}
+
+/** el 在 layer 里的位置和大小（按排版算，不含 transform：设备图上下浮动、切换时的滑入动画都不影响）。 */
+function offsetRect(el, layer) {
+  let x = 0, y = 0, e = el;
+  while (e && e !== layer) {
+    x += e.offsetLeft; y += e.offsetTop;
+    e = e.offsetParent;
+  }
+  if (e !== layer) { // layer 不在 offsetParent 链上（没定位）：退回用屏幕坐标算
+    const a = el.getBoundingClientRect(), b = layer.getBoundingClientRect();
+    return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height };
+  }
+  return { x, y, w: el.offsetWidth, h: el.offsetHeight };
+}
+
+/** 页面或容器大小、位置变了：画布跟着页面大小走，重新对位；容器宽高比变了就重新取景。 */
+function relayout(v) {
+  const layer = v.layer, c = v.container;
+  if (!layer?.isConnected || !c?.isConnected) return;
+  const W = layer.clientWidth, H = layer.clientHeight;
+  const r = layer === c ? { x: 0, y: 0, w: W, h: H } : offsetRect(c, layer);
+  if (W < 2 || H < 2 || r.w < 2 || r.h < 2) return;
+  v.renderer.setSize(W, H, false);
+  v.view = { W, H, ...r };
+  const aspect = r.w / r.h;
+  if (Math.abs(aspect - v.innerAspect) > 0.01) {
+    v.innerAspect = aspect;
+    frame(v, v.type); // 宽高比变了，重新取景（里面会重新投影）
+  } else {
+    project(v);
+  }
+  // 改画布大小会清空画面：马上画一帧，不等下一帧（不然切换设备时会空一下，露出底下的 2D 图）
+  if (v.root && v.d) {
+    applyLighting(v, performance.now());
+    v.renderer.render(v.scene, v.camera);
+  }
+  v.dirty = true;
+  kick();
+}
+
+/**
  * 把相机摆到能完整看到模型的位置，按设备类型选一个好看的角度。
  * 按画面宽高比分别算水平、竖直方向需要的距离（模型会自转，水平方向按转一圈扫过的半径算）。
  */
@@ -381,11 +563,12 @@ function frame(v, type) {
   // 侧键在左边，和手放在鼠标上时看到的一样。相机放在 -z 那侧会前后、左右都反过来。
   // 键盘从正前方高处往下看（约 62°），键帽一排排看得清，不像原来那样斜着看到侧面
   const dir = type === "keyboard" ? new THREE.Vector3(0, 1.9, 1) : type === "headset" ? new THREE.Vector3(0.9, 0.35, 1.3)
-    : type === "mouse" ? new THREE.Vector3(0, 0.8, 1) : new THREE.Vector3(1.2, 0.9, 1.5);
+    : type === "mouse" ? new THREE.Vector3(0, 0.8, 1) : type === "pad" ? new THREE.Vector3(0, 1.25, 1)
+    : new THREE.Vector3(1.2, 0.9, 1.5);
   dir.normalize();
   const elev = Math.asin(dir.y);
-  const vHalf = THREE.MathUtils.degToRad(v.camera.fov / 2);
-  const hHalf = Math.atan(Math.tan(vHalf) * v.camera.aspect);
+  const vHalf = THREE.MathUtils.degToRad(BASE_FOV / 2);
+  const hHalf = Math.atan(Math.tan(vHalf) * v.innerAspect);
   const halfH = halfD * Math.sin(elev) + (size.y / 2) * Math.cos(elev);
   const dist = Math.max(halfW / Math.tan(hHalf), halfH / Math.tan(vHalf)) * 1.05 + halfD * 0.35;
   v.camera.position.copy(center).addScaledVector(dir, dist);
@@ -394,13 +577,17 @@ function frame(v, type) {
   v.controls.maxDistance = dist * 1.8;
   v.camera.near = dist / 50;
   v.camera.far = dist * 10;
-  v.camera.updateProjectionMatrix();
+  project(v);
   v.controls.update();
   v.turn0 = v.controls.getAzimuthalAngle(); // 取景后的朝向算作转盘的 0°
-  // 影子不能比取景范围大：太大时近处那一截超出画布，下边缘会切出一条硬边
-  v.shadow.scale.setScalar(rXZ * 1.6);
+  // 影子：会自转的设备用圆影（转到哪个角度都在身下）；键盘按自己的长宽画扁椭圆影，
+  // 圆影比键盘宽出一大截，俯视时会在键盘上下各露出一片灰。（键盘原来限制拖动角度，怕转偏被画布裁掉；
+  // 现在画布铺满整页，不用再限制。）
+  if (!v.spin) v.shadow.scale.set(size.x * 1.12, size.z * 1.6, 1); // 平面的局部 y 对应世界的 z
+  else v.shadow.scale.setScalar(rXZ * 1.6);
   v.shadow.position.set(center.x, box.min.y - 0.005, center.z);
-  v.glowLight.position.set(center.x, box.min.y + 0.05, center.z);
+  // 底部补光放在模型下面远一点：太近会在底面打出一个小亮斑
+  v.glowLight.position.set(center.x, box.min.y - 0.35, center.z);
 }
 
 // ---------- 灯光联动 ----------
@@ -452,6 +639,9 @@ function loop(t) {
   const dt = v.prevT ? Math.min((t - v.prevT) / 1000, 0.1) : 0; // 秒；切回窗口时不会一下转一大截
   v.prevT = t;
   const moving = v.controls.update(dt); // 阻尼、自动旋转时返回 true
+  // 影子按视线高低淡入淡出：从上往下看最明显，越平越淡，接近平视就隐藏（场景里没有地面，平视时影子是一条悬空的灰带）
+  const elev = Math.PI / 2 - v.controls.getPolarAngle();
+  v.shadow.material.opacity = smooth(0.12, 0.55, elev);
   publishTurn(v);
   const anim = animatedLight(v.d);
   // 最多 30 帧/秒，够平滑也省电
@@ -468,10 +658,10 @@ function loop(t) {
 /**
  * 把模型转过的角度交给页面（CSS 变量 --dev3d-turn），底座的虚线转盘跟着同步转：
  * 自动旋转、用鼠标拖动都一样，模型不动转盘也不动。
- * 相机绕竖直轴转 +θ，看起来是地面转了 -θ；放倒在地面上的 CSS 圆环 rotate(+θ) 正好是这个方向。
+ * 方向：相机方位角增加 θ 时，转盘用 rotate(-θ)。用 rotate(+θ) 时实际看到转盘和模型反着转（2026-12-03 实机反馈）。
  */
 function publishTurn(v) {
-  const deg = THREE.MathUtils.radToDeg(v.controls.getAzimuthalAngle() - v.turn0);
+  const deg = -THREE.MathUtils.radToDeg(v.controls.getAzimuthalAngle() - v.turn0);
   document.documentElement.style.setProperty("--dev3d-turn", `${deg.toFixed(2)}deg`);
 }
 
@@ -481,6 +671,9 @@ function publishTurn(v) {
 export function supported() {
   try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; }
 }
+
+/** 已经成功显示过 3D 模型（之后切换设备时可以直接盖住 2D 图，不用等淡出）。 */
+export function ready() { return !!V?.root; }
 
 export function setAutoRotate(on) {
   if (V) { V.autoRotate = on; kick(); }
@@ -515,23 +708,18 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
     frame(v, d.type);
   }
   v.d = d;
-  // 把唯一的画布挪进新容器，跟着容器大小变
+  // 把唯一的画布挪进新页面（铺满页面，见文件开头）；拖动由设备图容器接收
   v.container = container;
-  container.append(v.renderer.domElement);
+  v.layer = container.closest("[data-3d-layer]") ?? container;
+  v.layer.append(v.renderer.domElement);
+  if (v.controls.domElement !== container) {
+    v.controls.disconnect();
+    v.controls.domElement = container;
+    v.controls.connect(container);
+  }
   v.resize?.disconnect();
-  v.resize = new ResizeObserver(() => {
-    const { width, height } = container.getBoundingClientRect();
-    if (width < 2 || height < 2) return;
-    v.renderer.setSize(width, height, false);
-    const aspect = width / height;
-    if (Math.abs(aspect - v.camera.aspect) > 0.01) {
-      v.camera.aspect = aspect;
-      frame(v, v.type); // 宽高比变了，重新取景
-    }
-    v.dirty = true;
-    kick();
-  });
+  v.resize = new ResizeObserver(() => relayout(v));
+  v.resize.observe(v.layer);
   v.resize.observe(container);
-  v.dirty = true;
-  kick();
+  relayout(v);
 }
