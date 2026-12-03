@@ -7,7 +7,18 @@
 <p align="center">把鼠标、键盘、手柄收在一处：看电量、调 DPI、调灯光、换外观。<br/>
 A small, themeable control center for your wireless mice, keyboards and gamepads.</p>
 
+<p align="center"><a href="https://github.com/JupiterH/starpivot/releases/latest"><b>下载最新版</b></a> · Windows 10/11（x64） · macOS（Apple 芯片）</p>
+
 ---
+
+## 下载和安装
+
+到 [Releases](https://github.com/JupiterH/starpivot/releases) 下载：
+
+- **Windows**：`Starpivot_x.y.z_x64_en-US.msi`（推荐）或 `Starpivot_x.y.z_x64-setup.exe`。安装包没有代码签名，第一次运行时 SmartScreen 可能提示「未知发布者」，点「更多信息 → 仍要运行」。
+- **macOS（Apple 芯片）**：`Starpivot_x.y.z_macos-arm64.zip`，解压后把 Starpivot 拖进「应用程序」。只做了临时（ad-hoc）签名、没有公证：第一次打开请右键 →「打开」，或在「系统设置 → 隐私与安全性」里点「仍要打开」。读键盘类设备时系统可能请求「输入监控」权限。
+
+发布版的设备图是按类型画的线稿（厂商产品图不随程序分发），可以在每台设备的「自定义」里换成自己的图片。
 
 ## 功能
 
@@ -15,12 +26,13 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 - **电量历史和剩余时间**：记录最近 7 天的电量，概览里画出最近 24 小时的曲线和未来 12 小时的预测，并估算还能用多久（充电时估算多久充满）。数据不够时不硬猜。
 - **读数新旧一目了然**：睡眠或关机的设备变灰并显示「读到于 x 分钟前」；按电压换算的电量直接显示数值，在概览里注明「按电压估算」。
 - **低电量提醒**：系统通知，阈值 10% / 15% / 20% / 30% 可选或关闭，每台设备每次放电只提醒一次。
-- **3D 设备**：主设备图可以显示成 3D，拖动旋转、滚轮缩放、空闲时慢慢自转（可关），灯光页调的颜色和呼吸、彩虹效果会实时映射到模型的发光部位。内置鼠标、键盘、耳机、手柄模型由代码生成；每台设备也可以换成自己的 `.glb` 模型。没有 WebGL 时自动退回图片。在「外观 → 设备展示」切换 3D / 图片。
-- **设备图片**：每台设备都可以换成自己选的图片，读不了时自动退回线稿。
+- **3D 设备**：主设备图可以显示成 3D，拖动旋转、滚轮缩放、空闲时慢慢自转（可关），灯光页调的颜色和呼吸、彩虹效果会实时映射到模型的发光部位。内置模型由代码生成：鼠标、87 键（TKL）键盘、两侧握把的曲面手柄、耳机；每台设备也可以在「自定义」里换成自己的 `.glb` 模型。没有 WebGL 时自动退回图片。在「外观 → 设备展示」切换 3D / 图片。
+- **设备图片**：每台设备都可以在「自定义」里换成自己选的图片，读不了时自动退回线稿。
 - **申请支持新设备**：一键复制没识别的设备信息（厂商 ID、产品 ID、产品名、用途页，不含序列号和路径），贴到 issue 里即可。
 - **罗技设备**（HID++ 2.0，Unifying / Bolt / LIGHTSPEED 接收器、蓝牙、USB、G 系列耳机）：电量、DPI、回报率、灯光（常亮 / 呼吸 / 彩虹循环）。鼠标处在板载配置模式（G HUB 存进鼠标的配置生效）时，回报率由鼠标里的配置决定，星枢只显示、不提供修改，也不会替你切换模式。设备睡着时保留上次读数并显示为灰色。
 - **更多品牌**：索尼 DualSense / DUALSHOCK 4 手柄电量；Keydous NJ98 键盘（有线连接时认出型号、读电量，调回报率和整体灯效；这两项会存进键盘）；系统能读到电量的蓝牙设备（macOS 读系统记录，Windows 读蓝牙 LE 标准电池服务，例如 Xbox 无线控制器）；以及用 JSON 数据描述的设备（内置 13 份、88 个型号，用户也可以自己加），见 [docs/DEVICES.md](docs/DEVICES.md)。没有电池的 USB 有线鼠标、键盘、耳机、手柄也会列出来（显示为有线，不读电量）。
-- **主界面 + 详情页**：主界面（展台）列出所有设备和电量，点设备进入它的详情页，调灯光、DPI、按键，在「自定义」里改名、换图片和 3D 模型。
+- **主界面 + 详情页**：主界面（展台）中间展示一台设备，底部是转盘式的设备列表：当前设备居中放大，一次显示 5 台，多出来的在两边虚化，左右切换时整排滑动。点设备进入它的详情页，调灯光、DPI、按键，在「自定义」里改名、换图片和 3D 模型。
+- **菜单栏 / 托盘**：macOS 上标题栏和界面连成一片，菜单栏是单色图标；Windows 用自绘标题栏，托盘悬停看电量。
 - **主题可以自定义**：在主界面「🎨 外观」里切换主题；自己做的主题只用 JSON + CSS + 图片，不能带脚本。见 [docs/THEMES.md](docs/THEMES.md)。
 - **单键改色编辑器**：按键位数据画出键盘，点击或拖动给单个键上色（目前在演示模式里，用 Keydous NJ98 的键位）。
 
@@ -49,7 +61,8 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 - `crates/periph-cli`：命令行工具，用来在真机上验证协议
 - `app/`：Tauri 桌面程序（`app/ui` 前端，`app/src-tauri` 后端）
 - `docs/THEMES.md`：主题接口；`examples/themes/`：示例主题
-- `design/icon/`：图标及生成脚本（`python3 make_icon.py`）
+- `design/icon/`：图标及生成脚本（`python3 make_icon.py`；只重画菜单栏图标用 `python3 make_icon.py tray`）
+- `.github/workflows/`：`ci.yml` 每次推送和 PR 都检查格式、Clippy、测试；`package.yml` 打安装包，推送 `v*` 标签时自动发布到 Releases
 
 ## 编译
 
@@ -59,20 +72,22 @@ A small, themeable control center for your wireless mice, keyboards and gamepads
 cd app
 npm install
 npx tauri build            # Windows 生成 msi / nsis 安装包
-npx tauri build --bundles app   # macOS 只生成 .app
+npx tauri build --bundles app   # macOS 只生成 .app（自动做 ad-hoc 签名）
 ```
 
 产物在 `target/release/bundle/` 下。
 
+发布新版：改 `app/src-tauri/tauri.conf.json` 和 `app/package.json` 里的版本号，提交后推送标签（如 `git tag v0.1.0 && git push origin v0.1.0`），GitHub Actions 会编好 Windows 和 macOS 的安装包并建一个 Release。
+
 界面调试：在 `app` 目录运行 `npm run preview`，浏览器打开 `http://localhost:8778/`，会显示演示设备。
 
 设备图：厂商产品图不随仓库分发。按顺序取第一个有的：
-1. 在设备的「概览」里点「给它换张图片」，选一张 PNG / JPEG / GIF / WebP（最大 8 MB），按设备保存在数据目录的 `device-images/`，随时可以「恢复默认图片」；
+1. 在设备的「自定义」里点「给它换张图片」，选一张 PNG / JPEG / GIF / WebP（最大 8 MB），按设备保存在数据目录的 `device-images/`，随时可以「恢复默认图片」；
 2. 主题里按型号指定的图（见 [docs/THEMES.md](docs/THEMES.md)）；
 3. 编译前放进 `app/ui/assets/devices/` 的图（文件名见 `app/ui/js/images.js`）；
 4. 按设备类型画的线稿。图片读不了时也会退回线稿。
 
-3D 模型：内置模型用代码生成，不含任何厂商模型。可以在设备「概览」里「选 3D 模型（.glb）」，只接受 glTF 2.0 二进制，最大 50 MB，按设备保存在数据目录的 `device-models/`，只在本机使用、不会上传或随程序分发。
+3D 模型：内置模型用代码生成，不含任何厂商模型。可以在设备「自定义」里「选 3D 模型（.glb）」，只接受 glTF 2.0 二进制，最大 50 MB，按设备保存在数据目录的 `device-models/`，只在本机使用、不会上传或随程序分发。
 
 ## 命令行
 
