@@ -48,6 +48,9 @@
 .sel-hp .battery-num { font-size: 16px; order: 2; }
 .sel-hp .battery-sub { display: none; }
 .sel-hp .battery-eta { display: none; } /* 电量卡片只留一行；预估时长在详情页概览里 */
+/* 没有电量读数的设备：不要「BATTERY」标签和空电量条，卡片里只写「有线连接」 */
+.sel-hp:has([data-state~=no-battery]) { grid-template-columns: 1fr; justify-items: center; }
+.sel-hp:has([data-state~=no-battery]) > span { display: none; }
 .sel-back { position: relative; z-index: 2; }
 /* 设置面板用满中间那一行的高度，放得下就不出滚动条 */
 .sel-panel { position: relative; z-index: 2; align-self: center; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 0 20px 20px; box-shadow: var(--shadow); }
@@ -65,7 +68,8 @@
 /* 格子本身的透明度由转盘控制（内联样式），离线变淡改到里面两块上，不然会被盖掉 */
 .sel-slot[data-state~=offline] > * { opacity: .6; }
 .sel-dbox { width: 92px; height: 92px; display: grid; place-items: center; will-change: transform; }
-.sel-slot-text { display: grid; justify-items: center; gap: 4px; will-change: transform; }
+/* align-content: start：没有电量条的那格（有线设备）内容也从顶上排，名字和其他格对齐 */
+.sel-slot-text { display: grid; justify-items: center; align-content: start; gap: 4px; will-change: transform; }
 .sel-diamond { width: 60px; height: 60px; transform: rotate(45deg); border-radius: 10px; background: var(--panel); border: 1.5px solid var(--ink); display: grid; place-items: center; overflow: hidden; transition: .2s; }
 .sel-diamond-in { width: 120%; height: 120%; transform: rotate(-45deg); padding: 10px; }
 .sel-diamond-in .dev-img { width: 100%; height: 100%; }

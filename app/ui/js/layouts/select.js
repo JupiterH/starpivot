@@ -93,7 +93,8 @@ function slotFor(v, x, d, ctx) {
       h("div.sel-slot-text", {},
         h("span.sel-slot-name", {}, x.label),
         h("span.sel-slot-pct", {}, pctText(x), x.battery?.charging ? " ⚡" : ""),
-        h("span.sel-slot-bar", {}, h("i", { style: { width: pct(x) + "%" } }))));
+        // 没有电量读数的设备（有线耳机等）写「有线连接」，不画空的电量条
+        x.battery ? h("span.sel-slot-bar", {}, h("i", { style: { width: pct(x) + "%" } })) : null));
     hit = { el, sig };
     cache.set(v, hit);
   }

@@ -64,7 +64,8 @@ export function fromBackend(r, host) {
 /** 统一成 0~100 的电量；只报档位的设备按档位换算。 */
 export const pct = (d) => (d.battery ? d.battery.pct ?? [5, 15, 35, 65, 100][d.battery.level ?? 0] : 0);
 export const pctText = (d) => {
-  if (!d.battery) return d.online === false ? "离线" : "—";
+  // 没有电量读数的设备（有线耳机、有线键盘等）直接写「有线连接」，不画空的电量条
+  if (!d.battery) return d.online === false ? "离线" : "有线连接";
   // 按电压估算的电量也直接标数值，不加「≈」；是不是估算在概览的电量说明里写（「按电压估算」）
   const t = d.battery.pct != null ? `${d.battery.pct}%` : ["空", "很低", "低", "中", "高"][d.battery.level ?? 0];
   return d.online === false ? `${t} · 离线` : t;
@@ -102,9 +103,8 @@ export function etaPendingText(d) {
   return b.charging ? ["充满时间：收集数据中", "，充一会儿后显示"] : ["预计使用时长：收集数据中", "，连续用满 1 小时、电量降 5% 后显示"];
 }
 
-/** 名字下面的小字：改过名时显示原来的设备名，否则显示品牌和类型。 */
-/** 名字下面那一行：品牌；改过名字时再带上原来的型号名。类型不写，名字上面的标签已经有了。 */
-export const subtitle = (d) => (d.label && d.label !== d.name ? [d.brand, d.name] : [d.brand]).filter(Boolean).join(" · ");
+/** 名字下面的小字：只写品牌。类型在名字上面的标签里；改过名也不带原名（原来的设备名在「自定义」分区里看）。 */
+export const subtitle = (d) => d.brand ?? "";
 
 export const typeText = { mouse: "鼠标", keyboard: "键盘", pad: "手柄", headset: "耳机", other: "外设" };
 
