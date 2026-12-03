@@ -103,7 +103,8 @@ export function etaPendingText(d) {
 }
 
 /** 名字下面的小字：改过名时显示原来的设备名，否则显示品牌和类型。 */
-export const subtitle = (d) => (d.label && d.label !== d.name ? [d.brand, d.name] : [d.brand, typeText[d.type]]).filter(Boolean).join(" · ");
+/** 名字下面那一行：品牌；改过名字时再带上原来的型号名。类型不写，名字上面的标签已经有了。 */
+export const subtitle = (d) => (d.label && d.label !== d.name ? [d.brand, d.name] : [d.brand]).filter(Boolean).join(" · ");
 
 export const typeText = { mouse: "鼠标", keyboard: "键盘", pad: "手柄", headset: "耳机", other: "外设" };
 

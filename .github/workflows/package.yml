@@ -1,0 +1,51 @@
+# 打 Windows 安装包（NSIS 的 .exe 和 .msi），编好的文件在这次运行的 Artifacts 里下载。
+#
+# 什么时候运行：
+# * 在 Actions 页面手动运行（workflow_dispatch，文件要先合进 main 才会出现按钮）；
+# * 推送的提交说明里带「[打包]」时（任何分支都行，方便在合并前先拿安装包去 Windows 上测）。
+# 普通推送也会触发这个工作流，但会直接跳过，不占编译时间。
+#
+# 说明：没有代码签名，Windows 第一次运行会提示「未知发布者」；
+# 厂商产品图（app/ui/assets/devices/）不在仓库里，安装包里的设备图是按类型画的线稿。
+name: 打包
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows 安装包
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[打包]')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: 安装前端工具（Tauri CLI）
+        working-directory: app
+        run: npm ci
+      - name: 编译并打包
+        working-directory: app
+        run: npx tauri build
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: starpivot-windows-${{ github.sha }}
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 14

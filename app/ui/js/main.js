@@ -247,7 +247,13 @@ function render() {
   ctx.body = (d) => W.sectionBody(d, ctx.sections(d).some(([k]) => k === S.section) ? S.section : "overview", ctx);
   const scroll = root.querySelector("[data-part=panel]")?.scrollTop;
   root.replaceChildren();
-  select.render(root, ctx);
+  try {
+    select.render(root, ctx);
+  } catch (e) {
+    // 画界面时出错：把原因显示出来，不留一整页空白
+    console.error(e);
+    root.replaceChildren(Object.assign(document.createElement("pre"), { className: "render-error", textContent: `界面出错：${e?.stack ?? e}` }));
+  }
   if (scroll) { const p = root.querySelector("[data-part=panel]"); if (p) p.scrollTop = scroll; }
   // 外观（主题等全局设置）只在主界面出现
   drawPicker({

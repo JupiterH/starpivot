@@ -16,10 +16,11 @@ html, body { margin: 0; height: 100%; }
 body { font: 14px/1.5 var(--font); color: var(--ink); background: var(--paper); -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none; }
 #root { height: 100%; }
 
-/* Windows 自绘标题栏（js/titlebar.js）：透明，背景就是界面本身。--titlebar-h 平时为 0，
+/* 自绘标题栏（js/titlebar.js，Windows 和 macOS）：透明，背景就是界面本身。--titlebar-h 平时为 0，
    有自绘标题栏时布局把顶部内容往下让出这一条，背景照样铺到窗口最上面。 */
 :root { --titlebar-h: 0px; }
 body.has-titlebar { --titlebar-h: 32px; }
+body.mac-titlebar { --titlebar-h: 28px; } /* macOS：和系统标题栏一样高，左上角的红绿灯就在这一条里 */
 .titlebar { position: fixed; top: 0; left: 0; right: 0; z-index: 300; height: var(--titlebar-h); display: flex; }
 .tb-drag { flex: 1; }
 .tb-btn { width: 46px; height: 100%; display: grid; place-items: center; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink);
@@ -37,6 +38,7 @@ body.has-titlebar { --titlebar-h: 32px; }
 ::-webkit-scrollbar-button { display: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, select { font: inherit; color: inherit; }
+.render-error { margin: 0; padding: calc(24px + var(--titlebar-h)) 24px 24px; font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; color: var(--bad); user-select: text; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .page-enter { animation: fade-up .3s cubic-bezier(.2, .8, .2, 1); }
 @keyframes fade-up { from { opacity: 0; transform: translateY(8px); } }
@@ -206,10 +208,14 @@ input, select { font: inherit; color: inherit; }
 .history-line.forecast { stroke: var(--muted); stroke-dasharray: 5 4; }
 
 /* 3D 设备：画布盖在 2D 图上，准备好后 2D 图淡出；拖动旋转 */
-.dev-3d .dev-3d-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
-.dev-3d .dev-3d-canvas:active { cursor: grabbing; }
+/* 3D 画布铺满整个页面（device3d.js：挂在带 data-3d-layer 的祖先上），模型转出设备图也不会被切掉；
+   画布不接收鼠标，拖动由设备图容器接收，不挡页面上的按钮和文字 */
+.dev-3d-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.dev-3d.ready { cursor: grab; touch-action: none; }
+.dev-3d.ready:active { cursor: grabbing; }
 .dev-3d > img, .dev-3d > svg { transition: opacity .3s; }
 .dev-3d.ready > img, .dev-3d.ready > svg { opacity: 0; }
+.dev-3d.instant > img, .dev-3d.instant > svg { transition: none; } /* 3D 已在用时切换设备：2D 图直接隐藏，不淡出 */
 
 /* 窗口比较矮时（最小 640 高）收紧概览页，尽量一屏放下、不出滚动条。放在文件最后，才能盖过前面的同级规则 */
 @media (max-height: 760px) {

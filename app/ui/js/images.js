@@ -57,11 +57,14 @@ export function deviceImage(d, { hero = false } = {}) {
   webgl ??= (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; } })();
   if (!webgl) return wrap;
   wrap.classList.add("dev-3d");
+  // 3D 已经在用（切换设备、重画页面）且是内置模型：一开始就隐藏 2D 图、不做淡出，
+  // 不然新页面的 2D 图会在 3D 模型底下显出来再慢慢淡掉，像一层虚影
+  if (mod3d?.ready() && !customModels[d.key]) wrap.classList.add("ready", "instant");
   load3d()
     .then((m) => m.mount(wrap, d, customModels[d.key], { autoRotate }))
     .then(() => wrap.classList.add("ready"))
     .catch((e) => {
-      wrap.classList.remove("dev-3d");
+      wrap.classList.remove("dev-3d", "ready", "instant");
       console.warn("3D 显示失败，改用图片：", e);
       if (customModels[d.key]) import("./dom.js").then(({ toast }) => toast("这个 3D 模型读不了，先显示图片", true));
     });
