@@ -110,4 +110,6 @@ jobs:
 
           设备图是按类型画的线稿（厂商产品图不随程序分发），可以在每台设备的「自定义」里换成自己的图片。
           EOF
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "星枢 $TAG" --notes-file notes.md --generate-notes $pre
+          # 下载下来的安装包按原来的目录放（dist/nsis/、dist/msi/），只挑文件上传
+          mapfile -t files < <(find dist -type f)
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --title "星枢 $TAG" --notes-file notes.md --generate-notes $pre
