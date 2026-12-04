@@ -38,6 +38,9 @@
 
 ### 新增一个驱动
 
+要接新的键盘，先看 [ADR 0001：键盘怎么适配](adr/0001-keyboard-adaptation.md)：协议按芯片方案写一次，型号和键位靠数据。
+
+
 协议复杂、或者要写设备（DPI、灯光）时，写一个驱动：
 
 1. 在 `crates/periph/src/drivers/` 新建一个模块，实现 `Driver`：`id()`、`poll()`，需要时实现 `apply()`；
