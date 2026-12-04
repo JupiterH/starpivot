@@ -1,10 +1,9 @@
 // 界面控件。结构和交互在这里，外观由布局 CSS + 主题决定。
 import { h, put, toast } from "./dom.js";
 import { pct, pctText, typeText, isLow, ageText, etaText, etaPendingText } from "./model.js";
-import { NJ98 } from "./keyboards/nj98.js";
-import { hasCustomImage, hasCustomModel } from "./images.js";
-
-const KEYBOARD_LAYOUTS = { nj98: NJ98 };
+import { KEYBOARD_LAYOUTS, keysOf, knobOf } from "./keyboards/index.js";
+import { hasCustomImage, hasCustomModel, refresh3d } from "./images.js";
+import { setPainter } from "./paint.js";
 
 // ---------- 基础 ----------
 export function seg(options, value, onChange, part = "segmented") {
@@ -229,7 +228,8 @@ export function lighting(d, ctx) {
       slider("Home 键亮度", { min: 0, max: 100, step: 5, value: L.home, fmt: (v) => `${v}%`, onInput: (v) => (L.home = v), onCommit: () => ctx.onLight(d) }));
   }
   const box = h("div.stack", { part: "lighting" });
-  const draw = () => put(box,
+  // 灯效切换时只重画这一块：先清掉画笔，只有「自定义按键」的编辑器会重新登记
+  const draw = () => (setPainter(null), put(box,
     d.note ? h("p.notice", { part: "notice" }, d.note) : null,
     h("div.field", {}, h("span.field-label", {}, "灯效"), seg(L.effects.map((e) => [e, EFFECT_NAMES[e]]), L.effect, (v) => { L.effect = v; draw(); ctx.onLight(d); })),
     L.effect === "custom" ? keyPainter(L, ctx) : null,
@@ -247,7 +247,7 @@ export function lighting(d, ctx) {
     // 键盘里的自定义灯色有自己的亮度档（0–4）
     L.effect === "custom" && L.live
       ? slider("亮度", { min: 0, max: 4, step: 1, value: L.customBright, fmt: (v) => `${v} 档`, onInput: (v) => (L.customBright = v), onCommit: () => ctx.onLight(d) })
-      : null);
+      : null));
   draw();
   return box;
 }
@@ -256,11 +256,12 @@ export function lighting(d, ctx) {
 export function keyPainter(L, ctx) {
   const layout = KEYBOARD_LAYOUTS[L.layout];
   if (!layout) return h("p.muted", {}, "没有这把键盘的键位数据。");
-  let brush = L.color, erase = false, painting = false;
+  // 画笔颜色记在灯光状态里：页面重画（例如读完键盘颜色）后不会变回默认色
+  let brush = L.brush ?? L.color, erase = false, painting = false;
   // 一笔（按下到松手）改到的键，松手时一起交给 ctx.onKeys：拖动时不写键盘
   let stroke = null;
   const pic = () => L.pictures[L.slot];
-  const keys = layout.map(([name, code, x, y, w, hh, knob]) => ({ name, code, x, y: Math.abs(y), w, h: hh, knob }));
+  const keys = keysOf(layout);
   const W = Math.max(...keys.map((k) => k.x + k.w)), H = Math.max(...keys.map((k) => k.y + k.h));
   const label = (n) => ({ "(space)": "", BackSpace: "⌫", "Caps Lock": "Caps", Calculator: "Calc", r_Shift: "Shift", r_Alt: "Alt", r_Ctrl: "Ctrl", num_Enter: "↵" })[n]
     ?? n.replace(/^num_/, "").replace("Page\nUp", "PgUp").replace("Page\nDown", "PgDn").replace("Num\nLock", "Num");
@@ -278,20 +279,12 @@ export function keyPainter(L, ctx) {
     style(el, k);
     if (stroke) stroke[k.code] = erase ? null : brush; else notify({ [k.code]: erase ? null : brush });
   };
-  // 键位数据把旋钮拆成左转、按下、右转三个细长区域；合起来画成一个圆形旋钮（不能涂色）
-  const knobs = keys.filter((k) => k.knob);
-  let knob = null;
-  if (knobs.length) {
-    // 三个区域纵向一直延伸到数字行，按它们的范围画会压住数字行的键；实物旋钮和最上面一行（F 键）齐平：
-    // 横向取三个区域的中点，纵向对齐最上面一行，直径取那一行键高的 1.3 倍
-    const x0 = Math.min(...knobs.map((k) => k.x)), x1 = Math.max(...knobs.map((k) => k.x + k.w));
-    const top = keys.filter((k) => !k.knob && k.y === Math.min(...keys.filter((q) => !q.knob).map((q) => q.y)));
-    const rowH = top.length ? top[0].h : 30, rowY = top.length ? top[0].y : 0;
-    const size = rowH * 1.3, cx = (x0 + x1) / 2, cy = rowY + rowH / 2;
-    // 宽按 W、高按 H 折算百分比，键盘框的宽高比是 W:H，所以实际是正圆
-    knob = h("div.kb-knob", { part: "knob", title: "旋钮：左转音量减、按下静音、右转音量加",
-      style: { left: ((cx - size / 2) / W) * 100 + "%", top: ((cy - size / 2) / H) * 100 + "%", width: (size / W) * 100 + "%", height: (size / H) * 100 + "%" } });
-  }
+  // 旋钮画成一个圆（不能涂色），位置见 knobOf
+  const kn = knobOf(keys);
+  // 宽按 W、高按 H 折算百分比，键盘框的宽高比是 W:H，所以实际是正圆
+  const knob = kn && h("div.kb-knob", { part: "knob", title: "旋钮：左转音量减、按下静音、右转音量加",
+    style: { left: ((kn.cx - kn.size / 2) / W) * 100 + "%", top: ((kn.cy - kn.size / 2) / H) * 100 + "%", width: (kn.size / W) * 100 + "%", height: (kn.size / H) * 100 + "%" } });
+  const els = new Map(); // 键码 → 按键元素（3D 上涂色时同步更新这边）
   const board = h("div.kb", { part: "keyboard", style: { aspectRatio: `${W} / ${H}` } },
     knob,
     keys.filter((k) => !k.knob).map((k) => {
@@ -300,17 +293,24 @@ export function keyPainter(L, ctx) {
         onpointerdown: (e) => {
           e.preventDefault(); painting = true; stroke = {}; paint(el, k);
           // 只在这次按下期间监听松开，松开后自动移除，重画页面不会累积监听器
-          window.addEventListener("pointerup", () => {
-            painting = false;
-            const done = stroke; stroke = null;
-            if (done && Object.keys(done).length) notify(done);
-          }, { once: true });
+          window.addEventListener("pointerup", endStroke, { once: true });
         },
         onpointerenter: () => { if (painting) paint(el, k); },
       }, label(k.name));
-      el._k = k; style(el, k);
+      el._k = k; style(el, k); els.set(k.code, el);
       return el;
     }));
+  // 把画笔登记出去：3D 键盘模型在键帽上涂色时，用同一支笔、同一套「松手再写」
+  const endStroke = () => {
+    painting = false;
+    const done = stroke; stroke = null;
+    if (done && Object.keys(done).length) notify(done);
+  };
+  setPainter({
+    begin: () => { stroke = {}; },
+    paintKey: (code) => { const el = els.get(code); if (el) { paint(el, el._k); refresh3d(); } },
+    end: endStroke,
+  });
   const restyle = () => board.querySelectorAll(".kb-key").forEach((el) => style(el, el._k));
   const fill = (codes) => {
     for (const c of codes) erase ? delete pic()[c] : (pic()[c] = brush);
@@ -321,7 +321,7 @@ export function keyPainter(L, ctx) {
   const tools = h("div.kb-tools");
   const drawTools = () => put(tools,
     h("div.row", {},
-      swatches([...ctx.palette, "#ffffff"], brush, (c) => { brush = c; erase = false; drawTools(); }, (c) => { brush = c; erase = false; }),
+      swatches([...ctx.palette, "#ffffff"], brush, (c) => { brush = L.brush = c; erase = false; drawTools(); }, (c) => { brush = L.brush = c; erase = false; }),
       h("button.btn", { part: "button", state: erase ? "selected" : null, onclick: () => { erase = !erase; drawTools(); } }, "橡皮")),
     h("div.kb-quick", {}, h("span.muted", {}, "快速选择"),
       [["WASD", /^[WASD]$/], ["F 区", /^F\d+$/], ["数字行", /^\d$/], ["小键盘", /^num_/], ["方向键", /^[←↑↓→]$/]].map(([t, re]) =>

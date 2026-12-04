@@ -4,6 +4,7 @@ import * as api from "./api.js";
 import * as store from "./store.js";
 import * as W from "./widgets.js";
 import { fromBackend, effectOf, pictureOf } from "./model.js";
+import { setPainter } from "./paint.js";
 import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
 import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
@@ -304,6 +305,8 @@ const currentTheme = () => S.themes.find((t) => t.id === store.get("theme")) ?? 
 function go(patch) { Object.assign(S, patch); render(); if (pending) setTimeout(flushPending, 0); }
 
 function render() {
+  // 涂色画笔由灯光页的单键编辑器登记；重画前先清掉，离开灯光页后 3D 模型上就不能涂了
+  setPainter(null);
   // 详情页的设备不在了（断开超过保留时间），回到主界面
   if (S.view === "device" && !selected()) Object.assign(S, { view: "home", editing: null });
   document.body.dataset.layout = LAYOUT;
@@ -329,6 +332,9 @@ function render() {
     root.replaceChildren(Object.assign(document.createElement("pre"), { className: "render-error", textContent: `界面出错：${e?.stack ?? e}` }));
   }
   if (scroll) { const p = root.querySelector("[data-part=panel]"); if (p) p.scrollTop = scroll; }
+  // 详情页的键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色
+  const sd = selected();
+  if (S.view === "device" && sd?.lighting?.effect === "custom" && sd.lighting.live && !sd.lighting.loaded?.has(sd.lighting.slot)) actions.loadKeys();
   // 外观（主题等全局设置）只在主界面出现
   drawPicker({
     visible: S.view === "home", themes: S.themes, theme: currentTheme()?.id, errors: S.themeErrors, deviceProblems: S.deviceProblems,
