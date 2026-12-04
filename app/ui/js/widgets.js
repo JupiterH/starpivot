@@ -205,12 +205,15 @@ export function info(d) {
 // ---------- 灯光 ----------
 const EFFECT_NAMES = { off: "关闭", static: "常亮", breathe: "呼吸", cycle: "彩虹循环", custom: "自定义按键" };
 
-function swatches(colors, value, onPick) {
+/** 色块：点色块直接选定；自选颜色拖动时只调 onPreview，关掉取色器（选定）才调 onPick，免得拖一下写一次设备。 */
+function swatches(colors, value, onPick, onPreview = onPick) {
   const box = h("div.swatches", { part: "swatches" });
   const draw = () => put(box,
     colors.map((c) => h("button.swatch", { style: { background: c }, title: c, "aria-pressed": c === value, state: c === value ? "selected" : null,
       onclick: () => { value = c; draw(); onPick(c); } })),
-    h("input.color-input", { type: "color", value, title: "自选颜色", oninput: (e) => { value = e.target.value; onPick(value); } }));
+    h("input.color-input", { type: "color", value, title: "自选颜色",
+      oninput: (e) => { value = e.target.value; onPreview(value); },
+      onchange: (e) => { value = e.target.value; onPick(value); } }));
   draw();
   return box;
 }
@@ -231,7 +234,9 @@ export function lighting(d, ctx) {
     h("div.field", {}, h("span.field-label", {}, "灯效"), seg(L.effects.map((e) => [e, EFFECT_NAMES[e]]), L.effect, (v) => { L.effect = v; draw(); ctx.onLight(d); })),
     L.effect === "custom" ? keyPainter(L, ctx) : null,
     ["static", "breathe"].includes(L.effect)
-      ? h("div.field", {}, h("span.field-label", {}, "颜色"), swatches([...ctx.palette, "#ffffff"], L.color, (c) => { L.color = c; ctx.onLight(d); }))
+      ? h("div.field", {}, h("span.field-label", {}, "颜色"), swatches([...ctx.palette, "#ffffff"], L.color,
+        (c) => { L.color = c; ctx.onLight(d); },
+        (c) => { L.color = c; ctx.previewLight?.(d); }))
       : null,
     ["breathe", "cycle"].includes(L.effect)
       ? slider("周期", { min: 1000, max: 20000, step: 500, value: L.period, fmt: (v) => `${(v / 1000).toFixed(1)} 秒`, onInput: (v) => (L.period = v), onCommit: () => ctx.onLight(d) })
@@ -252,6 +257,8 @@ export function keyPainter(L, ctx) {
   const layout = KEYBOARD_LAYOUTS[L.layout];
   if (!layout) return h("p.muted", {}, "没有这把键盘的键位数据。");
   let brush = L.color, erase = false, painting = false;
+  // 一笔（按下到松手）改到的键，松手时一起交给 ctx.onKeys：拖动时不写键盘
+  let stroke = null;
   const pic = () => L.pictures[L.slot];
   const keys = layout.map(([name, code, x, y, w, hh, knob]) => ({ name, code, x, y: Math.abs(y), w, h: hh, knob }));
   const W = Math.max(...keys.map((k) => k.x + k.w)), H = Math.max(...keys.map((k) => k.y + k.h));
@@ -266,19 +273,38 @@ export function keyPainter(L, ctx) {
   };
   // 改了哪些键告诉 ctx.onKeys（真键盘会写进去；演示设备只更新发光效果）
   const notify = (changes) => (ctx.onKeys ? ctx.onKeys(changes) : ctx.onLight(null));
-  const paint = (el, k) => { if (erase) delete pic()[k.code]; else pic()[k.code] = brush; style(el, k); notify({ [k.code]: erase ? null : brush }); };
+  const paint = (el, k) => {
+    if (erase) delete pic()[k.code]; else pic()[k.code] = brush;
+    style(el, k);
+    if (stroke) stroke[k.code] = erase ? null : brush; else notify({ [k.code]: erase ? null : brush });
+  };
+  // 键位数据把旋钮拆成左转、按下、右转三个细长区域；合起来画成一个圆形旋钮（不能涂色）
+  const knobs = keys.filter((k) => k.knob);
+  let knob = null;
+  if (knobs.length) {
+    const x0 = Math.min(...knobs.map((k) => k.x)), x1 = Math.max(...knobs.map((k) => k.x + k.w));
+    const y0 = Math.min(...knobs.map((k) => k.y)), y1 = Math.max(...knobs.map((k) => k.y + k.h));
+    const size = Math.max(x1 - x0, y1 - y0), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    // 宽按 W、高按 H 折算百分比，键盘框的宽高比是 W:H，所以实际是正圆
+    knob = h("div.kb-knob", { part: "knob", title: "旋钮：左转音量减、按下静音、右转音量加",
+      style: { left: ((cx - size / 2) / W) * 100 + "%", top: ((cy - size / 2) / H) * 100 + "%", width: (size / W) * 100 + "%", height: (size / H) * 100 + "%" } });
+  }
   const board = h("div.kb", { part: "keyboard", style: { aspectRatio: `${W} / ${H}` } },
-    keys.map((k) => {
-      const el = h("button.kb-key", { part: k.knob ? "knob" : "key", title: k.name,
+    knob,
+    keys.filter((k) => !k.knob).map((k) => {
+      const el = h("button.kb-key", { part: "key", title: k.name,
         style: { left: (k.x / W) * 100 + "%", top: (k.y / H) * 100 + "%", width: (k.w / W) * 100 + "%", height: (k.h / H) * 100 + "%" },
         onpointerdown: (e) => {
-          if (k.knob) return;
-          e.preventDefault(); painting = true; paint(el, k);
+          e.preventDefault(); painting = true; stroke = {}; paint(el, k);
           // 只在这次按下期间监听松开，松开后自动移除，重画页面不会累积监听器
-          window.addEventListener("pointerup", () => (painting = false), { once: true });
+          window.addEventListener("pointerup", () => {
+            painting = false;
+            const done = stroke; stroke = null;
+            if (done && Object.keys(done).length) notify(done);
+          }, { once: true });
         },
-        onpointerenter: () => { if (painting && !k.knob) paint(el, k); },
-      }, k.knob ? "" : label(k.name));
+        onpointerenter: () => { if (painting) paint(el, k); },
+      }, label(k.name));
       el._k = k; style(el, k);
       return el;
     }));

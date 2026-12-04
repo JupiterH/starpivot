@@ -145,6 +145,9 @@ pub struct Rongyuan {
     claims: Vec<(u16, u16)>,
     /// 设备 key -> 型号（改单键颜色时要用它的矩阵）
     models: HashMap<String, u32>,
+    /// (设备 key, 第几套) -> 最近一次读到或写入的整张颜色图。大批量改色时拿它当底，
+    /// 不用先经无线读一遍（读一整张要 18 次往返，会和按键抢通道）
+    pictures: HashMap<(String, u8), Vec<u8>>,
 }
 
 impl Driver for Rongyuan {
@@ -277,7 +280,13 @@ impl Driver for Rongyuan {
                     .map(|c| matrix_index(matrix, c.code).map(|i| (i, c.rgb)))
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(|| ApplyError::Failed("有不认识的按键".into()))?;
-                write_key_colors(&dev, link, *slot, &changes)
+                let cache_key = (key.to_string(), *slot);
+                let mut cached = self.pictures.remove(&cache_key);
+                let result = write_key_colors(&dev, link, *slot, &changes, &mut cached);
+                if let Some(p) = cached {
+                    self.pictures.insert(cache_key, p);
+                }
+                result
             }
             Setting::Dpi(_) => Err(ApplyError::Failed("键盘没有 DPI".into())),
         }
@@ -294,7 +303,9 @@ impl Driver for Rongyuan {
             return Err(ApplyError::Failed(format!("键盘当前不是自定义灯色第 {} 套，先切过去再读", slot + 1)));
         }
         let picture = read_picture(&dev, link).ok_or_else(|| ApplyError::Failed("读自定义灯色失败".into()))?;
-        Ok(picture_colors(matrix, &picture))
+        let colors = picture_colors(matrix, &picture);
+        self.pictures.insert((key.to_string(), slot), picture);
+        Ok(colors)
     }
 }
 
@@ -314,17 +325,28 @@ const PICTURE_GAP_WIRED: Duration = Duration::from_millis(20);
 const PICTURE_GAP_DONGLE: Duration = Duration::from_millis(250);
 
 /// 改第 `slot` 套里一些键的颜色，写完读回核对。只核对得了键盘当前正在用的那一套（0x8C 只读当前那套）；
-/// 改的是别的套时只写不核对。键多就整张读改写，键少就逐键写。
-fn write_key_colors(dev: &HidDevice, link: Link, slot: u8, changes: &[(u8, [u8; 3])]) -> Result<(), ApplyError> {
+/// 改的是别的套时只写不核对。键多就整张写（底图用缓存，没有才读），键少就逐键写。
+/// 写入和核对都经同一条无线通道，和按键信号抢带宽，所以能省的往返都省：核对每块只读一次。
+fn write_key_colors(
+    dev: &HidDevice,
+    link: Link,
+    slot: u8,
+    changes: &[(u8, [u8; 3])],
+    cache: &mut Option<Vec<u8>>,
+) -> Result<(), ApplyError> {
     let active = read(dev, link, CMD_GET_LIGHT).as_deref().and_then(picture_slot) == Some(slot);
     let fail = |m: &str| ApplyError::Failed(m.into());
     if changes.len() > BULK_KEYS && active {
-        let mut picture = read_picture(dev, link).ok_or_else(|| fail("读自定义灯色失败"))?;
+        let mut picture = match cache.take() {
+            Some(p) => p,
+            None => read_picture(dev, link).ok_or_else(|| fail("读自定义灯色失败"))?,
+        };
         apply_changes(&mut picture, changes);
         for _ in 0..2 {
             write_picture(dev, link, &picture)?;
             std::thread::sleep(SETTLE);
-            if read_picture(dev, link).is_some_and(|now| now == picture) {
+            if verify_picture(dev, link, &picture) {
+                *cache = Some(picture);
                 return Ok(());
             }
         }
@@ -339,23 +361,49 @@ fn write_key_colors(dev: &HidDevice, link: Link, slot: u8, changes: &[(u8, [u8; 
             std::thread::sleep(gap);
         }
         if !active {
-            return Ok(());
+            // 改的不是键盘当前那一套，读不回来核对，写完就算
+            todo.clear();
+            break;
         }
-        std::thread::sleep(gap);
-        // 只读回改到的那几块
+        // 只读回改到的那几块，每块读一次
         let mut chunks: Vec<u8> = todo.iter().map(|(i, _)| (*i as usize * 3 / 64) as u8).collect();
+        chunks.sort_unstable();
         chunks.dedup();
         let mut read_back = vec![0u8; PICTURE_LEN];
         for c in chunks {
-            let data = read_picture_chunk(dev, link, c).ok_or_else(|| fail("读回核对失败"))?;
-            read_back[c as usize * 64..c as usize * 64 + 64].copy_from_slice(&data);
+            let data = raw_read(dev, link, &[CMD_GET_PICTURE, 0, c]).ok_or_else(|| fail("读回核对失败"))?;
+            read_back[c as usize * 64..c as usize * 64 + 64].copy_from_slice(&data[..64]);
         }
-        todo.retain(|(i, rgb)| read_back.get(*i as usize * 3..*i as usize * 3 + 3) != Some(&rgb[..]));
+        todo.retain(|&(i, rgb)| !pixel_matches(&read_back, i, rgb));
         if todo.is_empty() {
-            return Ok(());
+            break;
         }
     }
-    Err(fail("有的键没写进去，再试一次"))
+    if !todo.is_empty() {
+        return Err(fail("有的键没写进去，再试一次"));
+    }
+    if let Some(p) = cache.as_mut() {
+        apply_changes(p, changes);
+    }
+    Ok(())
+}
+
+/// 读回的某个键是不是写入的颜色。经接收器时每块第 0 字节偶尔被清成 0：落在块首、读到 0 的那个字节不算数。
+fn pixel_matches(read_back: &[u8], index: u8, rgb: [u8; 3]) -> bool {
+    (0..3).all(|j| {
+        let at = index as usize * 3 + j;
+        let got = read_back.get(at).copied().unwrap_or(0);
+        got == rgb[j] || (at.is_multiple_of(64) && got == 0)
+    })
+}
+
+/// 整张写完后核对：每块读一次，规则同 [`pixel_matches`]。
+fn verify_picture(dev: &HidDevice, link: Link, expected: &[u8]) -> bool {
+    (0..PICTURE_CHUNKS).all(|c| {
+        let Some(got) = raw_read(dev, link, &[CMD_GET_PICTURE, 0, c]) else { return false };
+        let want = &expected[c as usize * 64..c as usize * 64 + 64];
+        got.len() >= 64 && got[1..64] == want[1..64] && (got[0] == want[0] || got[0] == 0)
+    })
 }
 
 /// 把改动套到整张颜色图上。
@@ -772,6 +820,19 @@ mod tests {
         let mut pic = vec![0u8; 384];
         apply_changes(&mut pic, &[(0, [0xEE, 0x12, 0x9A]), (127, [1, 2, 3])]);
         assert_eq!((&pic[0..3], &pic[381..384]), (&[0xEE, 0x12, 0x9A][..], &[1, 2, 3][..]));
+    }
+
+    #[test]
+    fn readback_tolerates_the_cleared_first_byte() {
+        let mut rb = vec![0u8; 384];
+        rb[3..6].copy_from_slice(&[1, 2, 3]);
+        assert!(pixel_matches(&rb, 1, [1, 2, 3]));
+        assert!(!pixel_matches(&rb, 1, [1, 2, 4]));
+        // 第 0 个键的红色落在块首：读到 0 不算写错（接收器偶尔把它清成 0）
+        rb[1..3].copy_from_slice(&[0x12, 0x9A]);
+        assert!(pixel_matches(&rb, 0, [0xEE, 0x12, 0x9A]));
+        rb[2] = 0;
+        assert!(!pixel_matches(&rb, 0, [0xEE, 0x12, 0x9A]));
     }
 
     #[test]

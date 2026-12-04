@@ -121,7 +121,12 @@ const actions = {
     const effect = effectOf(L);
     if (effect) debounce("light:" + d.key, 250, () => api.setEffect(d.key, effect).catch((e) => toast(`灯光设置失败：${e}`, true)));
   },
-  /** 单键改色：changes 是 { 键码: "#rrggbb" 或 null（擦掉 = 不亮） }。 */
+  /** 只更新界面上的发光效果，不写设备（取色器拖动时用）。 */
+  previewLight(d) {
+    if (d) updateImages(d);
+  },
+  /** 单键改色：changes 是 { 键码: "#rrggbb" 或 null（擦掉 = 不亮） }。编辑器在每一笔松手时调一次；
+   *  连续点几下的合并成一次写入（每次写入键盘都会刷一遍灯，还会和按键抢无线通道）。 */
   onKeys(changes) {
     const d = selected();
     if (!d) return;
@@ -131,7 +136,7 @@ const actions = {
     let q = keyQueue.get(d.key);
     if (!q || q.slot !== L.slot) keyQueue.set(d.key, (q = { slot: L.slot, colors: new Map() }));
     for (const [code, c] of Object.entries(changes)) q.colors.set(+code, c ? hexRgb(c) : [0, 0, 0]);
-    debounce("keys:" + d.key, 150, () => {
+    debounce("keys:" + d.key, 600, () => {
       const job = keyQueue.get(d.key);
       keyQueue.delete(d.key);
       if (!job) return;
