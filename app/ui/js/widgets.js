@@ -282,9 +282,12 @@ export function keyPainter(L, ctx) {
   const knobs = keys.filter((k) => k.knob);
   let knob = null;
   if (knobs.length) {
+    // 三个区域纵向一直延伸到数字行，按它们的范围画会压住数字行的键；实物旋钮和最上面一行（F 键）齐平：
+    // 横向取三个区域的中点，纵向对齐最上面一行，直径取那一行键高的 1.3 倍
     const x0 = Math.min(...knobs.map((k) => k.x)), x1 = Math.max(...knobs.map((k) => k.x + k.w));
-    const y0 = Math.min(...knobs.map((k) => k.y)), y1 = Math.max(...knobs.map((k) => k.y + k.h));
-    const size = Math.max(x1 - x0, y1 - y0), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const top = keys.filter((k) => !k.knob && k.y === Math.min(...keys.filter((q) => !q.knob).map((q) => q.y)));
+    const rowH = top.length ? top[0].h : 30, rowY = top.length ? top[0].y : 0;
+    const size = rowH * 1.3, cx = (x0 + x1) / 2, cy = rowY + rowH / 2;
     // 宽按 W、高按 H 折算百分比，键盘框的宽高比是 W:H，所以实际是正圆
     knob = h("div.kb-knob", { part: "knob", title: "旋钮：左转音量减、按下静音、右转音量加",
       style: { left: ((cx - size / 2) / W) * 100 + "%", top: ((cy - size / 2) / H) * 100 + "%", width: (size / W) * 100 + "%", height: (size / H) * 100 + "%" } });
@@ -318,7 +321,7 @@ export function keyPainter(L, ctx) {
   const tools = h("div.kb-tools");
   const drawTools = () => put(tools,
     h("div.row", {},
-      swatches([...ctx.palette, "#ffffff"], brush, (c) => { brush = c; erase = false; drawTools(); }),
+      swatches([...ctx.palette, "#ffffff"], brush, (c) => { brush = c; erase = false; drawTools(); }, (c) => { brush = c; erase = false; }),
       h("button.btn", { part: "button", state: erase ? "selected" : null, onclick: () => { erase = !erase; drawTools(); } }, "橡皮")),
     h("div.kb-quick", {}, h("span.muted", {}, "快速选择"),
       [["WASD", /^[WASD]$/], ["F 区", /^F\d+$/], ["数字行", /^\d$/], ["小键盘", /^num_/], ["方向键", /^[←↑↓→]$/]].map(([t, re]) =>
