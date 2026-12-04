@@ -12,7 +12,7 @@ use hidpp::battery::ChargeState;
 use hidpp::led::Effect;
 use periph::alerts::LowBattery;
 use periph::history::Point;
-use periph::{DeviceInfo, Hub, Setting};
+use periph::{DeviceInfo, Hub, KeyColor, Setting};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -165,6 +165,79 @@ async fn set_report_rate(hub: State<'_, HubState>, key: String, hz: u16) -> Resu
 #[tauri::command]
 async fn set_effect(hub: State<'_, HubState>, key: String, effect: Effect) -> Result<(), String> {
     apply(hub, key, Setting::Effect(effect)).await
+}
+
+/// 切到自定义灯色第 slot 套（从 0 起），亮度 0–4。
+#[tauri::command]
+async fn set_custom_light(hub: State<'_, HubState>, key: String, slot: u8, brightness: u8) -> Result<(), String> {
+    apply(hub, key, Setting::CustomLight { slot, brightness }).await
+}
+
+/// 自定义灯色的备份：每台键盘每一套一份，第一次读或改那一套时写下，之后不再覆盖，
+/// 所以留下的总是星枢第一次碰它之前的颜色。
+fn key_backup_path(app: &AppHandle, key: &str, slot: u8) -> Result<PathBuf, String> {
+    let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    Ok(data_dir(app, "key-color-backups")?.join(format!("{safe}-slot{}.json", u16::from(slot) + 1)))
+}
+
+fn backup_once(path: &PathBuf, colors: &[KeyColor]) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(colors).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("备份原来的颜色失败：{e}"))
+}
+
+/// 读键盘第 slot 套自定义灯色（键盘当前要正在用这一套）。第一次读到时顺便备份。
+#[tauri::command]
+async fn key_colors(app: AppHandle, hub: State<'_, HubState>, key: String, slot: u8) -> Result<Vec<KeyColor>, String> {
+    let path = key_backup_path(&app, &key, slot)?;
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let colors = hub.with(|h| h.key_colors(&key, slot))?;
+        backup_once(&path, &colors)?;
+        Ok(colors)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 改第 slot 套里一些键的颜色。这一套还没备份过的话，先读出原来的颜色存好再改。
+#[tauri::command]
+async fn set_key_colors(
+    app: AppHandle,
+    hub: State<'_, HubState>,
+    key: String,
+    slot: u8,
+    colors: Vec<KeyColor>,
+) -> Result<(), String> {
+    let path = key_backup_path(&app, &key, slot)?;
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        hub.with(|h| {
+            if !path.exists() {
+                backup_once(&path, &h.key_colors(&key, slot)?)?;
+            }
+            h.apply(&key, &Setting::KeyColors { slot, colors })
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 用备份把第 slot 套恢复成星枢第一次碰它之前的颜色，返回恢复后的颜色。
+#[tauri::command]
+async fn restore_key_colors(app: AppHandle, hub: State<'_, HubState>, key: String, slot: u8) -> Result<Vec<KeyColor>, String> {
+    let path = key_backup_path(&app, &key, slot)?;
+    let bytes = std::fs::read(&path).map_err(|_| "这一套还没有备份（星枢还没改过它）".to_string())?;
+    let colors: Vec<KeyColor> = serde_json::from_slice(&bytes).map_err(|e| format!("备份文件损坏：{e}"))?;
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        hub.with(|h| h.apply(&key, &Setting::KeyColors { slot, colors: colors.clone() }))?;
+        Ok(colors)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 某台设备最近 hours 小时的电量历史。
@@ -369,6 +442,10 @@ fn main() {
             set_dpi,
             set_report_rate,
             set_effect,
+            set_custom_light,
+            key_colors,
+            set_key_colors,
+            restore_key_colors,
             device_data_problems,
             device_history,
             unrecognized_devices,

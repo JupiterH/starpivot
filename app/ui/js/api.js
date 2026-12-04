@@ -8,6 +8,11 @@ export const listDevices = () => call("list_devices").then((r) => r ?? []);
 export const setDpi = (key, value) => call("set_dpi", { key, value });
 export const setRate = (key, hz) => call("set_report_rate", { key, hz });
 export const setEffect = (key, effect) => call("set_effect", { key, effect });
+/** 自定义灯色：切到第 slot 套（从 0 起）、亮度 0–4；读 / 改 / 恢复这一套的每键颜色（颜色是 [r, g, b]）。 */
+export const setCustomLight = (key, slot, brightness) => call("set_custom_light", { key, slot, brightness });
+export const keyColors = (key, slot) => call("key_colors", { key, slot }).then((r) => r ?? []);
+export const setKeyColors = (key, slot, colors) => call("set_key_colors", { key, slot, colors });
+export const restoreKeyColors = (key, slot) => call("restore_key_colors", { key, slot }).then((r) => r ?? []);
 export const listUserThemes = () => call("list_user_themes").then((r) => r ?? []);
 export const openThemesDir = () => call("open_themes_dir");
 export const openDevicesDir = () => call("open_devices_dir");

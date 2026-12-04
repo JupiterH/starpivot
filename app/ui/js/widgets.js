@@ -238,6 +238,10 @@ export function lighting(d, ctx) {
       : null,
     ["static", "breathe", "cycle"].includes(L.effect)
       ? slider("亮度", { min: 5, max: 100, step: 5, value: L.bright, fmt: (v) => `${v}%`, onInput: (v) => (L.bright = v), onCommit: () => ctx.onLight(d) })
+      : null,
+    // 键盘里的自定义灯色有自己的亮度档（0–4）
+    L.effect === "custom" && L.live
+      ? slider("亮度", { min: 0, max: 4, step: 1, value: L.customBright, fmt: (v) => `${v} 档`, onInput: (v) => (L.customBright = v), onCommit: () => ctx.onLight(d) })
       : null);
   draw();
   return box;
@@ -260,7 +264,9 @@ export function keyPainter(L, ctx) {
     el.style.color = c ? (lum(c) < 140 ? "#fff" : "#222") : "";
     el.dataset.state = c ? "lit" : "";
   };
-  const paint = (el, k) => { if (erase) delete pic()[k.code]; else pic()[k.code] = brush; style(el, k); ctx.onLight(null); };
+  // 改了哪些键告诉 ctx.onKeys（真键盘会写进去；演示设备只更新发光效果）
+  const notify = (changes) => (ctx.onKeys ? ctx.onKeys(changes) : ctx.onLight(null));
+  const paint = (el, k) => { if (erase) delete pic()[k.code]; else pic()[k.code] = brush; style(el, k); notify({ [k.code]: erase ? null : brush }); };
   const board = h("div.kb", { part: "keyboard", style: { aspectRatio: `${W} / ${H}` } },
     keys.map((k) => {
       const el = h("button.kb-key", { part: k.knob ? "knob" : "key", title: k.name,
@@ -277,7 +283,11 @@ export function keyPainter(L, ctx) {
       return el;
     }));
   const restyle = () => board.querySelectorAll(".kb-key").forEach((el) => style(el, el._k));
-  const fill = (codes) => { for (const c of codes) erase ? delete pic()[c] : (pic()[c] = brush); restyle(); ctx.onLight(null); };
+  const fill = (codes) => {
+    for (const c of codes) erase ? delete pic()[c] : (pic()[c] = brush);
+    restyle();
+    notify(Object.fromEntries(codes.map((c) => [c, erase ? null : brush])));
+  };
   const byName = (re) => keys.filter((k) => !k.knob && re.test(k.name)).map((k) => k.code);
   const tools = h("div.kb-tools");
   const drawTools = () => put(tools,
@@ -288,13 +298,23 @@ export function keyPainter(L, ctx) {
       [["WASD", /^[WASD]$/], ["F 区", /^F\d+$/], ["数字行", /^\d$/], ["小键盘", /^num_/], ["方向键", /^[←↑↓→]$/]].map(([t, re]) =>
         h("button.btn.small", { part: "button", onclick: () => fill(byName(re)) }, t)),
       h("button.btn.small", { part: "button", onclick: () => fill(keys.filter((k) => !k.knob).map((k) => k.code)) }, "全部"),
-      h("button.btn.small", { part: "button", onclick: () => { L.pictures[L.slot] = {}; restyle(); ctx.onLight(null); } }, "清空")));
+      h("button.btn.small", { part: "button", onclick: () => {
+        const codes = keys.filter((k) => !k.knob).map((k) => k.code);
+        L.pictures[L.slot] = {}; restyle(); notify(Object.fromEntries(codes.map((c) => [c, null])));
+      } }, "清空"),
+      L.live && ctx.restoreKeys ? h("button.btn.small", { part: "button", title: "恢复成星枢第一次改动这一套之前的颜色", onclick: () => ctx.restoreKeys() }, "恢复原来的颜色") : null));
   drawTools();
+  const slots = L.slots ?? 5;
+  const loading = L.live && !L.loaded?.has(L.slot);
+  if (loading) ctx.loadKeys?.();
   return h("div.stack.kb-editor", {},
-    h("div.field", {}, h("span.field-label", {}, "方案（键盘里能存 5 套）"),
-      seg([0, 1, 2, 3, 4].map((i) => [i, `方案 ${i + 1}`]), L.slot, (v) => { L.slot = v; restyle(); ctx.onLight(null); })),
+    h("div.field", {}, h("span.field-label", {}, `方案（键盘里能存 ${slots} 套）`),
+      seg(Array.from({ length: slots }, (_, i) => [i, `方案 ${i + 1}`]), L.slot, (v) => { L.slot = v; restyle(); ctx.onLight(null); })),
+    loading ? h("p.muted", {}, "正在从键盘读取这一套的颜色…") : null,
     board, tools,
-    h("p.muted", {}, `点按键涂色，按住拖动可以连续涂。共 ${keys.filter((k) => !k.knob).length} 个键，右上角是旋钮。`));
+    h("p.muted", {}, L.live
+      ? `点按键涂色，按住拖动可以连续涂，改动会直接存进键盘。第一次改某一套之前，星枢会先备份它原来的颜色，可以用「恢复原来的颜色」还原。`
+      : `点按键涂色，按住拖动可以连续涂。共 ${keys.filter((k) => !k.knob).length} 个键，右上角是旋钮。`));
 }
 
 // ---------- 性能 ----------

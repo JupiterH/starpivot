@@ -7,6 +7,9 @@
 //!   periph led breathe <RRGGBB> [周期ms] [--name 关键字]
 //!   periph led cycle [周期ms] [--name 关键字]
 //!   periph led off [--name 关键字]
+//!   periph custom <第几套 1–N> <亮度 0–4> [--name 关键字]   切到自定义灯色
+//!   periph keys [--name 关键字]           列出当前这套自定义灯色里有颜色的键
+//!   periph paint <第几套 1–N> <键码> <RRGGBB> [--name 关键字]   改一个键的颜色（键码同界面键位数据）
 //! 环境变量 PERIPH_DEVICES_DIR 指定额外的设备数据文件夹。
 
 use std::path::PathBuf;
@@ -44,12 +47,64 @@ fn main() {
             .ok_or("用法：periph rate <Hz>".to_string())
             .and_then(|v| apply(&user_dir, name_filter.as_deref(), Setting::ReportRate(v))),
         Some("led") => parse_effect(&args[1..]).and_then(|e| apply(&user_dir, name_filter.as_deref(), Setting::Effect(e))),
+        Some("custom") => match (args.get(1).and_then(|v| v.parse::<u8>().ok()), args.get(2).and_then(|v| v.parse().ok())) {
+            (Some(n), Some(brightness)) if n >= 1 => {
+                apply(&user_dir, name_filter.as_deref(), Setting::CustomLight { slot: n - 1, brightness })
+            }
+            _ => Err("用法：periph custom <第几套，从 1 起> <亮度 0–4>".into()),
+        },
+        Some("keys") => keys(&user_dir, name_filter.as_deref()),
+        Some("paint") => {
+            match (args.get(1).and_then(|v| v.parse::<u8>().ok()), args.get(2).and_then(|v| v.parse().ok()), args.get(3)) {
+                (Some(n), Some(code), Some(c)) if n >= 1 => parse_rgb(c).and_then(|rgb| {
+                    let colors = vec![periph::KeyColor { code, rgb }];
+                    apply(&user_dir, name_filter.as_deref(), Setting::KeyColors { slot: n - 1, colors })
+                }),
+                _ => Err("用法：periph paint <第几套，从 1 起> <键码> <RRGGBB>".into()),
+            }
+        }
         Some(other) => Err(format!("不认识的命令：{other}")),
     };
     if let Err(e) = result {
         eprintln!("错误：{e}");
         std::process::exit(1);
     }
+}
+
+/// 列出正在用自定义灯色的键盘里，当前这一套有颜色的键。
+fn keys(user_dir: &Option<PathBuf>, filter: Option<&str>) -> Result<(), String> {
+    let mut h = hub(user_dir)?;
+    let targets: Vec<DeviceInfo> = h
+        .poll(true)
+        .into_iter()
+        .filter(|d| d.online && d.key_lighting.is_some() && filter.is_none_or(|f| d.name.to_lowercase().contains(f)))
+        .collect();
+    if targets.is_empty() {
+        return Err("没有支持单键灯光的在线键盘".into());
+    }
+    for d in targets {
+        let kl = d.key_lighting.as_ref().unwrap();
+        if !kl.active {
+            println!("{}：当前不是自定义灯色（先 periph custom <套号> <亮度>）", d.name);
+            continue;
+        }
+        let colors = h.key_colors(&d.key, kl.slot)?;
+        let lit: Vec<String> = colors
+            .iter()
+            .filter(|c| c.rgb != [0, 0, 0])
+            .map(|c| format!("{}:{:02X}{:02X}{:02X}", c.code, c.rgb[0], c.rgb[1], c.rgb[2]))
+            .collect();
+        println!(
+            "{}：自定义第 {} 套，亮度 {}，{} 个键里 {} 个有颜色",
+            d.name,
+            kl.slot + 1,
+            kl.brightness,
+            colors.len(),
+            lit.len()
+        );
+        println!("  {}", lit.join(" "));
+    }
+    Ok(())
 }
 
 fn hub(user_dir: &Option<PathBuf>) -> Result<Hub, String> {

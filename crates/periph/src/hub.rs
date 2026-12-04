@@ -9,7 +9,7 @@ use hidapi::HidApi;
 
 use crate::drivers::{self, ApplyError, Ctx, Driver};
 use crate::history::{History, Point};
-use crate::model::{DeviceInfo, Setting, now};
+use crate::model::{DeviceInfo, KeyColor, Setting, now};
 
 /// 设备列表最长复用多久就重新枚举一次。枚举要打开系统里所有 HID 设备，
 /// 所以平时读电量和改设置都复用上一次的列表（BatteryHub device.rs 的 RESCAN_AFTER）。
@@ -210,6 +210,26 @@ impl Hub {
                 self.drivers[i].apply(&ctx, key, setting).map_err(ApplyError::message)
             }
             Err(e) => Err(e.message()),
+        }
+    }
+
+    /// 读一台键盘第 `slot` 套自定义灯色。句柄失效时和改设置一样重新枚举后再试一次。
+    pub fn key_colors(&mut self, key: &str, slot: u8) -> Result<Vec<KeyColor>, String> {
+        let Some(&(i, ref info)) = self.known.get(key) else { return Err("设备已断开".into()) };
+        if !info.online {
+            return Err("设备在睡眠或已关机，唤醒后再试".into());
+        }
+        let ctx = Ctx { api: &self.api, rescanned: false };
+        match self.drivers[i].key_colors(&ctx, key, slot) {
+            Err(ApplyError::Stale(e)) => {
+                if !self.rescan() {
+                    return Err(e);
+                }
+                let ctx = Ctx { api: &self.api, rescanned: true };
+                self.drivers[i].poll(&ctx);
+                self.drivers[i].key_colors(&ctx, key, slot).map_err(ApplyError::message)
+            }
+            other => other.map_err(ApplyError::message),
         }
     }
 

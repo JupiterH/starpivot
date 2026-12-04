@@ -15,6 +15,37 @@ import * as store from "./store.js";
 const KINDS = { mouse: "mouse", keyboard: "keyboard", gamepad: "pad", headset: "headset", other: "other" };
 const EFFECT_IDS = { 0x0000: "off", 0x0001: "static", 0x000a: "breathe", 0x0003: "cycle" };
 
+/** 从键盘读来的每键颜色，按设备记住：后台刷新会重建设备对象，颜色不能跟着丢。 */
+const keyboards = new Map();
+function keyboardCache(key, slots) {
+  let c = keyboards.get(key);
+  if (!c || c.pictures.length !== slots) keyboards.set(key, (c = { pictures: Array.from({ length: slots }, () => ({})), loaded: new Set() }));
+  return c;
+}
+
+/** 键盘读来的颜色 [{code, rgb}] → 编辑器用的 { 键码: "#rrggbb" }，黑色（不亮）不记。 */
+export function pictureOf(colors) {
+  const pic = {};
+  for (const { code, rgb } of colors) {
+    if (rgb.some((v) => v)) pic[code] = "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
+  }
+  return pic;
+}
+
+/** 单键灯光（键盘支持自定义灯色时）：效果里加上「自定义按键」，带上键位、套数、当前套和亮度。 */
+function keyLightingOf(r, saved) {
+  const kl = r.key_lighting;
+  if (!kl) return {};
+  const cache = keyboardCache(r.key, kl.slots);
+  return {
+    layout: kl.layout, slots: kl.slots, live: true,
+    slot: kl.active ? kl.slot : Math.min(saved?.slot ?? 0, kl.slots - 1),
+    customBright: kl.brightness, pictures: cache.pictures, loaded: cache.loaded,
+    // 键盘正在用自定义灯色就显示它；没在用时不沿用上次存的「自定义」（键盘可能被别的软件改过）
+    ...(kl.active ? { effect: "custom" } : saved?.effect === "custom" ? { effect: "static" } : {}),
+  };
+}
+
 export function fromBackend(r, host) {
   const b = r.battery;
   const zones = r.zones ?? [];
@@ -55,7 +86,9 @@ export function fromBackend(r, host) {
     } : null,
     // writable 为 false（罗技鼠标在板载配置模式）时只显示当前值，不给选项
     rate: r.rate ? { current: r.rate.current, choices: r.rate.choices, writable: r.rate.writable !== false && r.rate.choices.length > 1 } : null,
-    lighting: effects.length ? { effects, effect: "static", color: "#ec9bbd", period: 4000, bright: 100, ...saved } : null,
+    lighting: effects.length
+      ? { effects: r.key_lighting ? [...effects, "custom"] : effects, effect: "static", color: "#ec9bbd", period: 4000, bright: 100, ...saved, ...keyLightingOf(r, saved) }
+      : null,
     buttons: [], // 改键还没实现
     demo: false,
   };
