@@ -1,0 +1,825 @@
+//! 容源（Rongyuan）方案键盘：认型号、读电量，读写回报率、整体灯效和自定义单键灯色。
+//! 有线和 2.4G 接收器两种连接都支持；同一把键盘不管怎么连，都是同一张卡片（key 按设备 ID 定）。
+//!
+//! 分三块：
+//! * `family.rs`：芯片方案（命令号、报文布局、时序），目前只有 yc500，协议细节写在那里；
+//! * `models.rs`：型号表（设备 ID、VID/PID、功能、单键灯光矩阵），目前是 Keydous NJ98；
+//! * 这里：按方案和型号收发报文的通用逻辑。同方案的新型号只加型号条目，不改这里。
+//!
+//! **写入会存进键盘**（断电后保留），和罗技「只写临时值」不同；用户 2026-12-02 同意这样做。
+//! 星枢只改整体灯效、回报率和自定义单键灯色，不动键位和宏的数据。
+//! 自定义灯色每一套第一次读或改时，程序会把原来的颜色备份到数据目录（见 app），可以恢复。
+//!
+//! 安全：只向型号表里列出的 VID/PID 的厂商自定义集合（FFFF:0002）发命令，先问设备 ID，
+//! 在型号表里认得（方案、VID/PID 都对得上）才继续；型号没列的功能不读也不写。
+//! 接收器上连的不是认得的键盘时什么都不做，仍由 families 数据读电量。
+
+mod family;
+mod models;
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::time::{Duration, Instant};
+
+use hidapi::HidDevice;
+use hidpp::battery::{Battery, ChargeState};
+use hidpp::device::LedZone;
+use hidpp::led::{EFFECT_BREATHE, EFFECT_CYCLE, EFFECT_OFF, EFFECT_STATIC, Effect, ZoneEffect};
+
+use super::{ApplyError, Ctx, Driver};
+use crate::model::{DeviceInfo, KeyColor, KeyLighting, Kind, Rate, Setting};
+use family::Family;
+use models::{Link, MODELS, Model};
+
+/// 一次改超过这么多个键，就读出整张、改好、整张写回（快：经接收器 7 块约 2 秒；逐键要 250 ms 一个）
+const BULK_KEYS: usize = 8;
+
+#[derive(Default)]
+pub struct Rongyuan {
+    /// 设备 key -> HID 路径、连接方式和型号（改设置时重新打开）
+    paths: HashMap<String, (CString, Link, &'static Model)>,
+    /// 接收器的 HID 路径 -> 这次运行里经它认出过的设备 ID
+    owners: HashMap<CString, u32>,
+    /// 这一轮认领的接收器（键盘不在它上面时，不让 families 再把它显示成「2.4G 键盘」）
+    claims: Vec<(u16, u16)>,
+    /// (设备 key, 第几套) -> 最近一次读到或写入的整张颜色图。大批量改色时拿它当底，
+    /// 不用先经无线读一遍（读一整张要 18 次往返，会和按键抢通道）
+    pictures: HashMap<(String, u8), Vec<u8>>,
+}
+
+impl Driver for Rongyuan {
+    fn id(&self) -> &'static str {
+        "rongyuan"
+    }
+
+    fn poll(&mut self, ctx: &Ctx) -> Vec<DeviceInfo> {
+        self.claims.clear();
+        let mut out: Vec<DeviceInfo> = Vec::new();
+        // 先有线、再接收器：接收器上的键盘不在线时，要知道有线这边有没有认出键盘
+        for pass in [Link::Wired, Link::Dongle] {
+            for info in ctx.api.device_list() {
+                if info.usage_page() != 0xFFFF || info.usage() != 0x0002 {
+                    continue;
+                }
+                let ids = (info.vendor_id(), info.product_id());
+                // 型号表里有这个 VID/PID 的方案才试；共用的接收器可能要试好几个方案
+                let candidates: Vec<_> = models::candidates(MODELS, ids).into_iter().filter(|(link, _)| *link == pass).collect();
+                if candidates.is_empty() {
+                    continue;
+                }
+                let Ok(dev) = ctx.api.open_path(info.path()) else { continue };
+                for (link, f) in candidates {
+                    let conn = Conn { dev: &dev, link, f };
+                    if link == Link::Dongle {
+                        match dongle_status(&dev, f) {
+                            Some(true) => {}
+                            // 键盘不在接收器上（睡着、关机或插着线）。认得这个接收器、或者有线已经认出键盘时
+                            // 认领它，不另外显示；键盘的卡片由有线这边或 Hub 保留的上次读数显示
+                            Some(false) => {
+                                if self.owners.contains_key(info.path()) || !out.is_empty() {
+                                    self.claims.push(ids);
+                                }
+                                break;
+                            }
+                            None => continue,
+                        }
+                    }
+                    let Some(id) = conn.read(f.cmd.info).and_then(|r| parse_device_id(f, &r)) else { continue };
+                    let Some(m) = models::find(MODELS, f, link, ids, id) else { continue };
+                    if link == Link::Dongle {
+                        self.owners.insert(info.path().to_owned(), id);
+                        self.claims.push(ids);
+                    }
+                    let key = device_key(id);
+                    // 有线和接收器同时读到同一把：用有线那份
+                    if !out.iter().any(|d| d.key == key) {
+                        out.push(self.describe(&conn, m, ids, key, info.path()));
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn claimed_ids(&self) -> Vec<(u16, u16)> {
+        self.claims.clone()
+    }
+
+    fn apply(&mut self, ctx: &Ctx, key: &str, setting: &Setting) -> Result<(), ApplyError> {
+        let (path, link, m) = self.paths.get(key).cloned().ok_or_else(|| ApplyError::Failed("找不到这个设备".into()))?;
+        let dev = ctx.api.open_path(&path).map_err(|e| ApplyError::Stale(format!("打不开设备：{e}")))?;
+        let f = m.family;
+        let conn = Conn { dev: &dev, link, f };
+        let unsupported = |what: &str| ApplyError::Failed(format!("{} 不支持{what}", m.name));
+        match setting {
+            Setting::ReportRate(_) if !m.features.report_rate => Err(unsupported("改回报率")),
+            Setting::ReportRate(hz) => {
+                let code = f.rates.iter().find(|(r, _)| r == hz).map(|(_, c)| *c);
+                let code = code.ok_or_else(|| ApplyError::Failed(format!("不支持 {hz} Hz")))?;
+                conn.write(&rate_payload(f, code))?;
+                let mut last = None;
+                let ok = conn.confirm(f.cmd.get_rate, |r| {
+                    last = parse_report_rate(f, r);
+                    last == Some(*hz)
+                });
+                if ok {
+                    Ok(())
+                } else {
+                    Err(ApplyError::Failed(format!("写入后读回的回报率是 {last:?}，没有生效")))
+                }
+            }
+            Setting::Effect(_) if !m.features.effects => Err(unsupported("改灯效")),
+            Setting::Effect(effect) => {
+                let payload = light_payload(f, effect);
+                conn.write(&payload)?;
+                if conn.confirm(f.cmd.get_light, |r| light_matches(f, r, &payload)) {
+                    Ok(())
+                } else {
+                    Err(ApplyError::Failed("写入后读回的灯效不对，没有生效".into()))
+                }
+            }
+            Setting::CustomLight { slot, brightness } => {
+                let slots = m.features.key_colors.map_or(0, |k| k.slots);
+                let max = f.light.max_brightness;
+                if *slot >= slots || *brightness > max {
+                    return Err(ApplyError::Failed(format!("没有第 {} 套，或亮度超出 0–{max}", slot + 1)));
+                }
+                let payload = picture_light_payload(f, *slot, *brightness);
+                conn.write(&payload)?;
+                if conn.confirm(f.cmd.get_light, |r| light_matches(f, r, &payload)) {
+                    Ok(())
+                } else {
+                    Err(ApplyError::Failed("写入后读回的灯效不对，没有生效".into()))
+                }
+            }
+            Setting::KeyColors { slot, colors } => {
+                let k = m.features.key_colors.ok_or_else(|| ApplyError::Failed("这个键盘没有单键灯光".into()))?;
+                // 先全部换算成矩阵序号，有一个不认识就一个都不写
+                let changes = colors
+                    .iter()
+                    .map(|c| matrix_index(k.matrix, c.code).map(|i| (i, c.rgb)))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| ApplyError::Failed("有不认识的按键".into()))?;
+                let cache_key = (key.to_string(), *slot);
+                let mut cached = self.pictures.remove(&cache_key);
+                let result = conn.write_key_colors(*slot, &changes, &mut cached);
+                if let Some(p) = cached {
+                    self.pictures.insert(cache_key, p);
+                }
+                result
+            }
+            Setting::Dpi(_) => Err(ApplyError::Failed("键盘没有 DPI".into())),
+        }
+    }
+
+    fn key_colors(&mut self, ctx: &Ctx, key: &str, slot: u8) -> Result<Vec<KeyColor>, ApplyError> {
+        let (path, link, m) = self.paths.get(key).cloned().ok_or_else(|| ApplyError::Failed("找不到这个设备".into()))?;
+        let k = m.features.key_colors.ok_or_else(|| ApplyError::Failed("这个键盘没有单键灯光".into()))?;
+        let dev = ctx.api.open_path(&path).map_err(|e| ApplyError::Stale(format!("打不开设备：{e}")))?;
+        let f = m.family;
+        let conn = Conn { dev: &dev, link, f };
+        // 读颜色图读的是灯效里当前选中的那一套：先确认选中的就是要读的这一套
+        let light = conn.read(f.cmd.get_light).ok_or_else(|| ApplyError::Failed("读不到当前灯效".into()))?;
+        if picture_slot(f, &light) != Some(slot) {
+            return Err(ApplyError::Failed(format!("键盘当前不是自定义灯色第 {} 套，先切过去再读", slot + 1)));
+        }
+        let picture = conn.read_picture().ok_or_else(|| ApplyError::Failed("读自定义灯色失败".into()))?;
+        let colors = picture_colors(k.matrix, &picture);
+        self.pictures.insert((key.to_string(), slot), picture);
+        Ok(colors)
+    }
+}
+
+impl Rongyuan {
+    /// 认出型号后读一轮：型号有的功能才读。
+    fn describe(&mut self, conn: &Conn, m: &'static Model, ids: (u16, u16), key: String, path: &CStr) -> DeviceInfo {
+        let f = conn.f;
+        let mut d = DeviceInfo::basic("rongyuan", key.clone(), m.name.into(), Kind::Keyboard);
+        d.model = m.model.into();
+        d.brand = m.brand.into();
+        (d.conn, d.source) = match conn.link {
+            Link::Wired => ("USB".into(), "容源协议（有线）".into()),
+            Link::Dongle => ("2.4G 接收器".into(), "容源协议（2.4G 接收器）".into()),
+        };
+        d.vid = Some(ids.0);
+        d.pid = Some(ids.1);
+        if m.features.battery {
+            d.battery = conn.read(f.cmd.battery).and_then(|r| parse_battery(f, &r));
+        }
+        if m.features.report_rate {
+            d.rate = conn.read(f.cmd.get_rate).and_then(|r| parse_report_rate(f, &r)).map(|hz| Rate {
+                current: hz,
+                choices: f.rates.iter().rev().map(|(hz, _)| *hz).collect(),
+                writable: true,
+            });
+        }
+        if let Some(k) = m.features.key_colors {
+            let light = conn.read(f.cmd.get_light);
+            d.key_lighting = Some(key_lighting(f, k.layout, k.slots, light.as_deref()));
+        }
+        if m.features.effects {
+            // 整个键盘当成一个灯区，支持关、常亮、呼吸、循环
+            let effects = [EFFECT_OFF, EFFECT_STATIC, EFFECT_BREATHE, EFFECT_CYCLE];
+            d.zones = vec![LedZone {
+                zone: 0,
+                location: 0,
+                effects: effects.iter().enumerate().map(|(i, id)| ZoneEffect { index: i as u8, id: *id }).collect(),
+            }];
+        }
+        self.paths.insert(key, (path.to_owned(), conn.link, m));
+        d
+    }
+}
+
+/// 一条连到键盘的通道：打开的 HID 设备、连接方式和键盘的方案。
+struct Conn<'a> {
+    dev: &'a HidDevice,
+    link: Link,
+    f: &'static Family,
+}
+
+impl Conn<'_> {
+    /// 发一条读命令，取回这条命令的回复（去掉报告 ID）。
+    fn read(&self, cmd: u8) -> Option<Vec<u8>> {
+        let (dev, f, t) = (self.dev, self.f, &self.f.timing);
+        match self.link {
+            Link::Wired => {
+                dev.send_feature_report(&request(f, cmd)).ok()?;
+                for _ in 0..t.tries {
+                    std::thread::sleep(t.gap);
+                    let mut r = [0u8; 65];
+                    let n = dev.get_feature_report(&mut r).ok()?;
+                    if n >= 9 && r[1] == cmd {
+                        return Some(r[1..n].to_vec());
+                    }
+                }
+                None
+            }
+            // Keydous 的服务每 2 秒也会问接收器一次状态，碰上了回复会对不上，重发几次
+            Link::Dongle => (0..t.dongle_tries).find_map(|_| {
+                dev.send_feature_report(&request(f, cmd)).ok()?;
+                std::thread::sleep(t.forward_wait);
+                dev.send_feature_report(&fetch(f)).ok()?;
+                std::thread::sleep(t.fetch_wait);
+                let mut r = [0u8; 65];
+                let n = dev.get_feature_report(&mut r).ok()?;
+                (n >= 9 && reply_matches(f, cmd, &r[1..n])).then(|| r[1..n].to_vec())
+            }),
+        }
+    }
+
+    /// 发一条读命令，原样取回回复（不核对回显，给颜色图这种不带回显的回复用）。
+    fn raw_read(&self, payload: &[u8]) -> Option<Vec<u8>> {
+        let t = &self.f.timing;
+        self.dev.send_feature_report(&frame(payload, self.f.checksum_at)).ok()?;
+        match self.link {
+            Link::Wired => std::thread::sleep(t.gap),
+            Link::Dongle => {
+                std::thread::sleep(t.forward_wait);
+                self.dev.send_feature_report(&fetch(self.f)).ok()?;
+                std::thread::sleep(t.fetch_wait);
+            }
+        }
+        let mut r = [0u8; 65];
+        let n = self.dev.get_feature_report(&mut r).ok()?;
+        (n >= 65).then(|| r[1..n].to_vec())
+    }
+
+    /// 发一条已经拼好的写命令，等键盘存好。经接收器时接收器会转发，不用取回复（Keydous 也不取）。
+    fn write(&self, report: &[u8; 65]) -> Result<(), ApplyError> {
+        self.dev.send_feature_report(report).map_err(|e| ApplyError::Failed(format!("写入失败：{e}")))?;
+        std::thread::sleep(self.f.timing.settle);
+        Ok(())
+    }
+
+    /// 写完后反复读，直到读到写入的值，最多等 `confirm_within`。改回报率时键盘要重新调整连接，
+    /// Keydous 也是等 1 秒才继续；刚写完立刻经接收器读会读到全 0（2026-12-03 实测，100 ms 后就正常）。
+    fn confirm(&self, cmd: u8, mut ok: impl FnMut(&[u8]) -> bool) -> bool {
+        let end = Instant::now() + self.f.timing.confirm_within;
+        while Instant::now() < end {
+            if self.read(cmd).is_some_and(|r| ok(&r)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
+    /// 读当前那一套的整张颜色图。
+    fn read_picture(&self) -> Option<Vec<u8>> {
+        let mut picture = Vec::with_capacity(self.f.picture.len());
+        for chunk in 0..self.f.picture.read_chunks {
+            picture.extend(self.read_picture_chunk(chunk)?);
+        }
+        Some(picture)
+    }
+
+    /// 读颜色图的一块（64 字节）。回复不带命令回显，经接收器时第 0 字节偶尔会被清成 0（2026-12-04 实测）：
+    /// 读 3 次，其余 63 字节一致才收，第 0 字节取几次里最大的那个。
+    fn read_picture_chunk(&self, chunk: u8) -> Option<Vec<u8>> {
+        let cmd = self.f.cmd.get_picture;
+        for _ in 0..4 {
+            let reads: Vec<Vec<u8>> = (0..3).filter_map(|_| self.raw_read(&[cmd, 0, chunk])).collect();
+            if reads.len() == 3 && reads.iter().all(|r| r.len() >= 64 && r[1..64] == reads[0][1..64]) {
+                let mut c = reads[0][..64].to_vec();
+                c[0] = reads.iter().map(|r| r[0]).max().unwrap_or(0);
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    fn write_picture(&self, picture: &[u8]) -> Result<(), ApplyError> {
+        let t = &self.f.timing;
+        let gap = if self.link == Link::Dongle { t.picture_gap_dongle } else { t.picture_gap_wired };
+        for b in picture_payloads(self.f, picture) {
+            self.dev.send_feature_report(&b).map_err(|e| ApplyError::Failed(format!("写入失败：{e}")))?;
+            std::thread::sleep(gap);
+        }
+        Ok(())
+    }
+
+    /// 整张写完后核对：每块读一次，规则同 [`pixel_matches`]。
+    fn verify_picture(&self, expected: &[u8]) -> bool {
+        (0..self.f.picture.read_chunks).all(|c| {
+            let Some(got) = self.raw_read(&[self.f.cmd.get_picture, 0, c]) else { return false };
+            let want = &expected[c as usize * 64..c as usize * 64 + 64];
+            got.len() >= 64 && got[1..64] == want[1..64] && (got[0] == want[0] || got[0] == 0)
+        })
+    }
+
+    /// 改第 `slot` 套里一些键的颜色，写完读回核对。只核对得了键盘当前正在用的那一套（只读得到当前那套）；
+    /// 改的是别的套时只写不核对。键多就整张写（底图用缓存，没有才读），键少就逐键写。
+    /// 写入和核对都经同一条无线通道，和按键信号抢带宽，所以能省的往返都省：核对每块只读一次。
+    fn write_key_colors(&self, slot: u8, changes: &[(u8, [u8; 3])], cache: &mut Option<Vec<u8>>) -> Result<(), ApplyError> {
+        let f = self.f;
+        let active = self.read(f.cmd.get_light).as_deref().and_then(|l| picture_slot(f, l)) == Some(slot);
+        let fail = |m: &str| ApplyError::Failed(m.into());
+        if changes.len() > BULK_KEYS && active {
+            let mut picture = match cache.take() {
+                Some(p) => p,
+                None => self.read_picture().ok_or_else(|| fail("读自定义灯色失败"))?,
+            };
+            apply_changes(&mut picture, changes);
+            for _ in 0..2 {
+                self.write_picture(&picture)?;
+                std::thread::sleep(f.timing.settle);
+                if self.verify_picture(&picture) {
+                    *cache = Some(picture);
+                    return Ok(());
+                }
+            }
+            return Err(fail("整张写入后读回的颜色不对"));
+        }
+        let gap = if self.link == Link::Dongle { f.timing.key_gap_dongle } else { f.timing.key_gap_wired };
+        let mut todo: Vec<(u8, [u8; 3])> = changes.to_vec();
+        for _ in 0..3 {
+            for &(i, rgb) in &todo {
+                self.dev
+                    .send_feature_report(&key_color_payload(f, slot, i, rgb))
+                    .map_err(|e| ApplyError::Failed(format!("写入失败：{e}")))?;
+                std::thread::sleep(gap);
+            }
+            if !active {
+                // 改的不是键盘当前那一套，读不回来核对，写完就算
+                todo.clear();
+                break;
+            }
+            // 只读回改到的那几块，每块读一次
+            let mut chunks: Vec<u8> = todo.iter().map(|(i, _)| (*i as usize * 3 / 64) as u8).collect();
+            chunks.sort_unstable();
+            chunks.dedup();
+            let mut read_back = vec![0u8; f.picture.len()];
+            for c in chunks {
+                let data = self.raw_read(&[f.cmd.get_picture, 0, c]).ok_or_else(|| fail("读回核对失败"))?;
+                read_back[c as usize * 64..c as usize * 64 + 64].copy_from_slice(&data[..64]);
+            }
+            todo.retain(|&(i, rgb)| !pixel_matches(&read_back, i, rgb));
+            if todo.is_empty() {
+                break;
+            }
+        }
+        if !todo.is_empty() {
+            return Err(fail("有的键没写进去，再试一次"));
+        }
+        if let Some(p) = cache.as_mut() {
+            apply_changes(p, changes);
+        }
+        Ok(())
+    }
+}
+
+/// 问接收器键盘在不在线（只问接收器，不转发给键盘）。读不到状态返回 None。
+fn dongle_status(dev: &HidDevice, f: &Family) -> Option<bool> {
+    dev.send_feature_report(&request(f, f.cmd.dongle_status)).ok()?;
+    std::thread::sleep(f.timing.gap);
+    let mut r = [0u8; 65];
+    let n = dev.get_feature_report(&mut r).ok()?;
+    parse_dongle_status(&r[1..n])
+}
+
+/// 接收器状态（0xF7 的回包，去掉报告 ID）：第 6 字节是格式，格式 1、3 的第 3 字节、
+/// 格式 2 的第 4 字节为 1 表示键盘不在线（和 families 数据 rongyuan_checksum 的读法一致）。
+fn parse_dongle_status(r: &[u8]) -> Option<bool> {
+    match *r.get(6)? {
+        1 | 3 => Some(*r.get(3)? == 0),
+        2 => Some(*r.get(4)? == 0),
+        _ => None,
+    }
+}
+
+/// 读回的某个键是不是写入的颜色。经接收器时每块第 0 字节偶尔被清成 0：落在块首、读到 0 的那个字节不算数。
+fn pixel_matches(read_back: &[u8], index: u8, rgb: [u8; 3]) -> bool {
+    (0..3).all(|j| {
+        let at = index as usize * 3 + j;
+        let got = read_back.get(at).copied().unwrap_or(0);
+        got == rgb[j] || (at.is_multiple_of(64) && got == 0)
+    })
+}
+
+/// 把改动套到整张颜色图上。
+fn apply_changes(picture: &mut [u8], changes: &[(u8, [u8; 3])]) {
+    for &(i, rgb) in changes {
+        if let Some(px) = picture.get_mut(i as usize * 3..i as usize * 3 + 3) {
+            px.copy_from_slice(&rgb);
+        }
+    }
+}
+
+/// 整张写当前那一套：每块 [命令, 0, 长度低, 长度高, 块号, 0, 0] 加校验，数据紧跟在校验后面。
+fn picture_payloads(f: &Family, picture: &[u8]) -> Vec<[u8; 65]> {
+    let len = (f.picture.len() as u16).to_le_bytes();
+    let data_at = f.checksum_at + 2;
+    (0..f.picture.write_chunks)
+        .map(|c| {
+            let mut b = frame(&[f.cmd.set_picture, 0, len[0], len[1], c as u8], f.checksum_at);
+            for (j, slot) in b[data_at..data_at + f.picture.write_chunk].iter_mut().enumerate() {
+                *slot = picture.get(c * f.picture.write_chunk + j).copied().unwrap_or(0);
+            }
+            b
+        })
+        .collect()
+}
+
+/// 当前灯效（灯效读命令的回复）→ 单键灯光状态。读不到灯效时按「没在用自定义灯色」处理。
+fn key_lighting(f: &Family, layout: &str, slots: u8, light: Option<&[u8]>) -> KeyLighting {
+    let (active, slot, brightness) = match light.and_then(|r| picture_slot(f, r).map(|s| (s, r[3]))) {
+        Some((slot, bright)) => (true, slot, bright.min(f.light.max_brightness)),
+        None => (false, 0, 2),
+    };
+    KeyLighting { layout: layout.into(), slots, active, slot: slot.min(slots.saturating_sub(1)), brightness }
+}
+
+/// 灯效回复里，如果是自定义灯色，返回第几套（选项字节高 4 位）。
+fn picture_slot(f: &Family, light: &[u8]) -> Option<u8> {
+    (light.len() > 4 && light[1] == f.light.picture).then(|| light[4] >> 4)
+}
+
+/// 切到自定义灯色第 `slot` 套（RGB 和速度照 Keydous 填）。
+fn picture_light_payload(f: &Family, slot: u8, brightness: u8) -> [u8; 65] {
+    let l = &f.light;
+    let [r, g, b] = l.picture_rgb;
+    frame(&[f.cmd.set_light, l.picture, l.max_speed, brightness, slot << 4, r, g, b], f.light_checksum_at)
+}
+
+/// 改一个键的颜色：[命令, 第几套, 矩阵序号, 0…] 加校验，RGB 紧跟在校验后面（2026-12-04 实测）。
+fn key_color_payload(f: &Family, slot: u8, index: u8, rgb: [u8; 3]) -> [u8; 65] {
+    let mut b = frame(&[f.cmd.set_key_color, slot, index], f.checksum_at);
+    b[f.checksum_at + 2..f.checksum_at + 5].copy_from_slice(&rgb);
+    b
+}
+
+/// 界面键码 → 矩阵序号：普通键找 `[0, 0, 键码, 0]`，特殊键按 4 字节编码找。
+fn matrix_index(matrix: &[u32], code: u32) -> Option<u8> {
+    let target = if code <= 0xFF { code << 8 } else { code };
+    (target != 0).then(|| matrix.iter().position(|&m| m == target)).flatten().map(|i| i as u8)
+}
+
+/// 整张颜色图 → 每个键的颜色（空位不返回）。
+fn picture_colors(matrix: &[u32], picture: &[u8]) -> Vec<KeyColor> {
+    matrix
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| **m != 0)
+        .filter_map(|(i, &m)| {
+            let rgb = picture.get(i * 3..i * 3 + 3)?;
+            let code = if m & 0xFFFF_00FF == 0 { m >> 8 } else { m };
+            Some(KeyColor { code, rgb: [rgb[0], rgb[1], rgb[2]] })
+        })
+        .collect()
+}
+
+/// 同一把键盘不管有线还是 2.4G，key 都一样，界面上就是同一张卡片。
+fn device_key(id: u32) -> String {
+    format!("rongyuan:{id}")
+}
+
+/// 把命令和参数放进 65 字节的报告（报告 ID 0），校验放在第 `checksum_at` 字节（不含报告 ID）。
+fn frame(payload: &[u8], checksum_at: usize) -> [u8; 65] {
+    debug_assert!(payload.len() <= checksum_at && checksum_at < 64);
+    let mut b = [0u8; 65];
+    b[1..=payload.len()].copy_from_slice(payload);
+    let sum: u32 = b[1..=checksum_at].iter().map(|&x| u32::from(x)).sum();
+    b[1 + checksum_at] = 0xFF - (sum & 0xFF) as u8;
+    b
+}
+
+/// 读命令：只有命令字节和配置档 0。
+fn request(f: &Family, cmd: u8) -> [u8; 65] {
+    frame(&[cmd], f.checksum_at)
+}
+
+/// 接收器的「取回复」：全 0、不带校验（照 Keydous 的发法）。
+fn fetch(f: &Family) -> [u8; 65] {
+    let mut b = [0u8; 65];
+    b[1] = f.cmd.dongle_fetch;
+    b
+}
+
+/// 回复是不是这条命令的：一般回显命令；设备信息经接收器时命令字节是 0，交给设备 ID 核对。
+/// 全 0 的回复不算：经接收器时，键盘还没回复（例如刚写完）接收器会给全 0。
+fn reply_matches(f: &Family, cmd: u8, r: &[u8]) -> bool {
+    let empty = r.iter().take(8).all(|&b| b == 0);
+    !empty && (r.first() == Some(&cmd) || (cmd == f.cmd.info && r.first() == Some(&0)))
+}
+
+fn rate_payload(f: &Family, code: u8) -> [u8; 65] {
+    frame(&[f.cmd.set_rate, 0, code], f.checksum_at)
+}
+
+/// 呼吸、循环的周期（毫秒）→ 键盘的速度档（0 最慢，最快不超过方案的 max_speed）。
+fn speed_of(f: &Family, period_ms: u16) -> u8 {
+    let s = match period_ms {
+        7000.. => 0,
+        5000..=6999 => 1,
+        3500..=4999 => 2,
+        2000..=3499 => 3,
+        _ => 4,
+    };
+    s.min(f.light.max_speed)
+}
+
+/// 强度 1–100（0 表示 100）→ 亮度档 1–max_brightness。
+fn brightness_of(f: &Family, intensity: u8) -> u8 {
+    let max = f.light.max_brightness;
+    if intensity == 0 { max } else { (u16::from(intensity.min(100)) * u16::from(max)).div_ceil(100).max(1) as u8 }
+}
+
+/// 灯效 → 写命令。常亮的亮度已经由界面按比例缩放进颜色里，所以亮度给满。
+fn light_payload(f: &Family, effect: &Effect) -> [u8; 65] {
+    let l = &f.light;
+    let (mode, speed, bright, option, rgb) = match *effect {
+        Effect::Off => (l.off, 0, 0, 0, [0; 3]),
+        Effect::Static { rgb } => (l.static_, 0, l.max_brightness, l.option_rgb, rgb),
+        Effect::Breathe { rgb, period_ms, intensity } => {
+            (l.breathe, speed_of(f, period_ms), brightness_of(f, intensity), l.option_rgb, rgb)
+        }
+        Effect::Cycle { period_ms, intensity } => {
+            (l.neon, speed_of(f, period_ms), brightness_of(f, intensity), l.option_rgb, [0; 3])
+        }
+    };
+    let rgb = if rgb == [0xFF; 3] { l.white } else { rgb };
+    frame(&[f.cmd.set_light, mode, l.max_speed - speed, bright, option, rgb[0], rgb[1], rgb[2]], f.light_checksum_at)
+}
+
+/// 读回的灯效（去掉报告 ID 的回包）和刚写的是否一致：模式、速度、亮度、选项、RGB 七个字节。
+/// 写命令的报告里第 0 字节是报告 ID、第 1 字节是命令，参数从第 2 字节开始。
+fn light_matches(f: &Family, reply: &[u8], written: &[u8; 65]) -> bool {
+    reply.first() == Some(&f.cmd.get_light) && reply.get(1..8) == Some(&written[2..9])
+}
+
+fn parse_device_id(f: &Family, r: &[u8]) -> Option<u32> {
+    (r.len() >= 5 && reply_matches(f, f.cmd.info, r)).then(|| u32::from_le_bytes([r[1], r[2], r[3], r[4]]))
+}
+
+fn parse_battery(f: &Family, r: &[u8]) -> Option<Battery> {
+    let percent = *r.get(1).filter(|_| r[0] == f.cmd.battery).filter(|p| (1..=100).contains(*p))?;
+    // 第 2 字节：插着线时是 1，拔了线是 0（2026-12-02 / 03 实测）
+    let state = match r.get(2) {
+        Some(1) => ChargeState::Charging,
+        Some(0) => ChargeState::Discharging,
+        _ => ChargeState::Unknown,
+    };
+    Some(Battery { percent: Some(percent), level: None, state, millivolts: None })
+}
+
+fn parse_report_rate(f: &Family, r: &[u8]) -> Option<u16> {
+    if r.first() != Some(&f.cmd.get_rate) {
+        return None;
+    }
+    let code = *r.get(2)?;
+    f.rates.iter().find(|(_, c)| *c == code).map(|(hz, _)| *hz)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::family::YC500;
+    use super::*;
+
+    const F: &Family = &YC500;
+
+    /// 把实机抓到的回包（去掉报告 ID）补齐成 64 字节。
+    fn reply(bytes: &[u8]) -> Vec<u8> {
+        let mut v = bytes.to_vec();
+        v.resize(64, 0);
+        v
+    }
+
+    fn nj98_matrix() -> &'static [u32] {
+        MODELS.iter().find(|m| m.id == 1021).and_then(|m| m.features.key_colors).unwrap().matrix
+    }
+
+    #[test]
+    fn requests_carry_the_checksum() {
+        // 和现在读接收器电量的 F7 一样：00 F7 00 00 00 00 00 00 08
+        let f7 = request(F, 0xF7);
+        assert_eq!(&f7[..9], &[0x00, 0xF7, 0, 0, 0, 0, 0, 0, 0x08]);
+        let r = request(F, F.cmd.info);
+        assert_eq!((r[1], r[8]), (0x8F, 0xFF - 0x8F));
+        assert_eq!(r.len(), 65);
+    }
+
+    #[test]
+    fn parses_replies_captured_from_nj98() {
+        // 2026-12-02 NJ98 有线实测
+        assert_eq!(parse_device_id(F, &reply(&[0x8F, 0xFD, 0x03, 0x00, 0x00, 0, 0, 0x70])), Some(1021));
+        let b = parse_battery(F, &reply(&[0x83, 0x52, 0x01, 0, 0, 0, 0, 0x7C])).unwrap();
+        assert_eq!((b.percent, b.state), (Some(82), ChargeState::Charging));
+        assert_eq!(parse_report_rate(F, &reply(&[0x84, 0x00, 0x01, 0, 0, 0, 0, 0x7B])), Some(1000));
+    }
+
+    #[test]
+    fn parses_replies_through_the_receiver() {
+        // 2026-12-03 经 2.4G 接收器实测：0x8F 的命令字节变成 0，其余和有线一样
+        assert_eq!(parse_device_id(F, &reply(&[0x00, 0xFD, 0x03, 0x00, 0x00, 0x01, 0x00, 0x70])), Some(1021));
+        let b = parse_battery(F, &reply(&[0x83, 0x5D, 0x00, 0, 0, 0, 0, 0x7C])).unwrap();
+        assert_eq!((b.percent, b.state), (Some(93), ChargeState::Discharging));
+        // 没发 0xFC 时读到的接收器状态不是设备信息：拼出来的「ID」不在型号表里
+        let stale = reply(&[0x00, 0x5D, 0x00, 0x00, 0x01, 0x01, 0x01, 0x68]);
+        assert!(parse_device_id(F, &stale).is_none_or(|id| MODELS.iter().all(|m| m.id != id)));
+        // 刚写完时接收器给的全 0 回复不算，要重试
+        assert!(!reply_matches(F, F.cmd.info, &reply(&[0; 8])));
+        assert!(!reply_matches(F, F.cmd.get_light, &reply(&[0; 8])));
+        // 取回复：全 0、不带校验
+        assert_eq!(&fetch(F)[..9], &[0x00, 0xFC, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(device_key(1021), "rongyuan:1021");
+    }
+
+    #[test]
+    fn receiver_status_says_whether_the_keyboard_is_on_air() {
+        // 2026-12-03 键盘走 2.4G：00 5D 00 00 01 01 01 68；插着线时第 3 字节是 1
+        assert_eq!(parse_dongle_status(&reply(&[0x00, 0x5D, 0x00, 0x00, 0x01, 0x01, 0x01, 0x68])), Some(true));
+        assert_eq!(parse_dongle_status(&reply(&[0x00, 0x52, 0x00, 0x01, 0x01, 0x00, 0x01, 0x68])), Some(false));
+        assert_eq!(parse_dongle_status(&reply(&[0x00, 0x52, 0x00, 0x00, 0x00, 0x00, 0x09])), None);
+    }
+
+    #[test]
+    fn rejects_wrong_or_empty_replies() {
+        // 回包没回显命令（例如还是上一条的回包）不算
+        assert_eq!(parse_device_id(F, &reply(&[0x83, 0xFD, 0x03])), None);
+        assert!(parse_battery(F, &reply(&[0x83, 0x00])).is_none());
+        assert!(parse_battery(F, &reply(&[0x83, 0xC8])).is_none());
+        assert_eq!(parse_report_rate(F, &reply(&[0x84, 0x00, 0x03])), None);
+        assert!(MODELS.iter().any(|m| m.id == 1021 && m.model == "keydous:nj98"));
+    }
+
+    #[test]
+    fn nj98_is_found_on_both_links() {
+        // 有线 3151:4015、接收器 3151:4011，都是 yc500
+        let wired = models::candidates(MODELS, (0x3151, 0x4015));
+        assert_eq!(wired.iter().map(|(l, f)| (*l, f.name)).collect::<Vec<_>>(), vec![(Link::Wired, "yc500")]);
+        let dongle = models::candidates(MODELS, (0x3151, 0x4011));
+        assert_eq!(dongle.iter().map(|(l, f)| (*l, f.name)).collect::<Vec<_>>(), vec![(Link::Dongle, "yc500")]);
+        assert_eq!(models::find(MODELS, F, Link::Wired, (0x3151, 0x4015), 1021).map(|m| m.name), Some("NJ98"));
+        assert_eq!(models::find(MODELS, F, Link::Dongle, (0x3151, 0x4011), 1021).map(|m| m.name), Some("NJ98"));
+    }
+
+    #[test]
+    fn report_rate_write() {
+        // 04 00 01 … 校验在第 7 字节
+        let p = rate_payload(F, 1);
+        assert_eq!(&p[..9], &[0x00, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0xFF - 0x05]);
+    }
+
+    #[test]
+    fn light_writes_follow_the_keydous_layout() {
+        // 常亮红色：07 01 04 04 07 FF 00 00，校验在第 8 字节
+        let p = light_payload(F, &Effect::Static { rgb: [0xFF, 0, 0] });
+        let body = [0x07, 0x01, 0x04, 0x04, 0x07, 0xFF, 0x00, 0x00];
+        let sum: u32 = body.iter().map(|&x| u32::from(x)).sum();
+        assert_eq!(&p[1..9], &body);
+        assert_eq!(p[9], 0xFF - (sum & 0xFF) as u8);
+        // 关灯
+        assert_eq!(&light_payload(F, &Effect::Off)[1..3], &[0x07, 0x00]);
+        // 呼吸：4 秒一次 → 速度 2（第 2 字节 = 4 − 2），强度 60 → 亮度 3
+        let b = light_payload(F, &Effect::Breathe { rgb: [0, 0x80, 0xFF], period_ms: 4000, intensity: 60 });
+        assert_eq!(&b[1..9], &[0x07, 0x02, 0x02, 0x03, 0x07, 0x00, 0x80, 0xFF]);
+        // 循环用霓虹模式（3）；纯白换成 FA FF FA
+        assert_eq!(light_payload(F, &Effect::Cycle { period_ms: 10000, intensity: 0 })[2], 3);
+        assert_eq!(&light_payload(F, &Effect::Static { rgb: [0xFF; 3] })[6..9], &[0xFA, 0xFF, 0xFA]);
+    }
+
+    #[test]
+    fn readback_check_uses_the_parameter_bytes() {
+        // 2026-12-02 实测：写常亮红色后读回 87 01 04 04 07 FF 00 00
+        let written = light_payload(F, &Effect::Static { rgb: [0xFF, 0, 0] });
+        assert!(light_matches(F, &reply(&[0x87, 0x01, 0x04, 0x04, 0x07, 0xFF, 0x00, 0x00]), &written));
+        // 写呼吸蓝色（强度 100 → 亮度 4）后读回 87 02 02 04 07 00 80 FF
+        let written = light_payload(F, &Effect::Breathe { rgb: [0, 0x80, 0xFF], period_ms: 4000, intensity: 100 });
+        assert!(light_matches(F, &reply(&[0x87, 0x02, 0x02, 0x04, 0x07, 0x00, 0x80, 0xFF]), &written));
+        // 颜色不一样、或者回包不是灯效，都不算
+        assert!(!light_matches(F, &reply(&[0x87, 0x02, 0x02, 0x04, 0x07, 0x00, 0x80, 0xFE]), &written));
+        assert!(!light_matches(F, &reply(&[0x84, 0x02, 0x02, 0x04, 0x07, 0x00, 0x80, 0xFF]), &written));
+    }
+
+    #[test]
+    fn custom_light_state_and_payloads() {
+        // 2026-12-04 实测：自定义灯色第 1 套 87 0D 04 02 00 00 C8 C8；第 3 套选项是 0x20；常亮不是自定义
+        let s = key_lighting(F, "nj98", 5, Some(&reply(&[0x87, 0x0D, 0x04, 0x02, 0x00, 0x00, 0xC8, 0xC8])));
+        assert_eq!((s.active, s.slot, s.brightness, s.slots), (true, 0, 2, 5));
+        let s = key_lighting(F, "nj98", 5, Some(&reply(&[0x87, 0x0D, 0x04, 0x02, 0x20, 0x00, 0xC8, 0xC8])));
+        assert_eq!((s.active, s.slot), (true, 2));
+        assert!(!key_lighting(F, "nj98", 5, Some(&reply(&[0x87, 0x01, 0x04, 0x04, 0x07, 0xE0, 0x60, 0x5F]))).active);
+        assert!(!key_lighting(F, "nj98", 5, None).active);
+        assert_eq!(picture_slot(F, &reply(&[0x87, 0x0D, 0x04, 0x02, 0x10])), Some(1));
+        // 切到第 2 套、亮度 2：07 0D 04 02 10 00 C8 C8，校验在第 8 字节
+        assert_eq!(&picture_light_payload(F, 1, 2)[1..9], &[0x07, 0x0D, 0x04, 0x02, 0x10, 0x00, 0xC8, 0xC8]);
+        // 第 1 套 Esc 改成 EE129A：14 00 00 00 00 00 00 EB EE 12 9A（实测写入后读回一致）
+        assert_eq!(&key_color_payload(F, 0, 0, [0xEE, 0x12, 0x9A])[1..12], &[0x14, 0, 0, 0, 0, 0, 0, 0xEB, 0xEE, 0x12, 0x9A]);
+    }
+
+    #[test]
+    fn picture_write_payloads() {
+        // 7 块：[0C 00 80 01 块号 00 00 校验] + 56 字节数据（2026-12-04 经接收器实测整张写入后读回一致）
+        let pic: Vec<u8> = (0..384).map(|i| i as u8).collect();
+        let p = picture_payloads(F, &pic);
+        assert_eq!(p.len(), 7);
+        assert_eq!(&p[0][1..8], &[0x0C, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00]);
+        assert_eq!(p[0][8], 0xFF - ((0x0Cu32 + 0x80 + 0x01) & 0xFF) as u8);
+        assert_eq!((p[0][9], p[0][64]), (0, 55));
+        assert_eq!((p[6][5], p[6][9], p[6][9 + 47], p[6][9 + 48]), (6, (6 * 56) as u8, 127, 0)); // 384 之后补 0
+        let mut pic = vec![0u8; 384];
+        apply_changes(&mut pic, &[(0, [0xEE, 0x12, 0x9A]), (127, [1, 2, 3])]);
+        assert_eq!((&pic[0..3], &pic[381..384]), (&[0xEE, 0x12, 0x9A][..], &[1, 2, 3][..]));
+    }
+
+    #[test]
+    fn readback_tolerates_the_cleared_first_byte() {
+        let mut rb = vec![0u8; 384];
+        rb[3..6].copy_from_slice(&[1, 2, 3]);
+        assert!(pixel_matches(&rb, 1, [1, 2, 3]));
+        assert!(!pixel_matches(&rb, 1, [1, 2, 4]));
+        // 第 0 个键的红色落在块首：读到 0 不算写错（接收器偶尔把它清成 0）
+        rb[1..3].copy_from_slice(&[0x12, 0x9A]);
+        assert!(pixel_matches(&rb, 0, [0xEE, 0x12, 0x9A]));
+        rb[2] = 0;
+        assert!(!pixel_matches(&rb, 0, [0xEE, 0x12, 0x9A]));
+    }
+
+    #[test]
+    fn key_codes_map_to_matrix_positions() {
+        let m = nj98_matrix();
+        // 普通键按 HID 键码，特殊键按界面键位数据里的 4 字节编码
+        assert_eq!(matrix_index(m, 41), Some(0)); // Esc
+        assert_eq!(matrix_index(m, 226), Some(23)); // 左 Alt，不是旋钮按下（03 00 E2 00）
+        assert_eq!(matrix_index(m, 167_837_696), Some(65)); // Fn 0A 01 00 00
+        assert_eq!(matrix_index(m, 50_369_025), Some(90)); // 计算器 03 00 92 01
+        assert_eq!(matrix_index(m, 0), None);
+        assert_eq!(matrix_index(m, 0x1234_5678), None);
+        // 颜色图 → 键码：空位不返回，键码换回界面用的写法
+        let mut pic = vec![0u8; 384];
+        pic[0..3].copy_from_slice(&[0xEE, 0x12, 0x9A]);
+        pic[65 * 3..65 * 3 + 3].copy_from_slice(&[1, 2, 3]);
+        let colors = picture_colors(m, &pic);
+        assert_eq!(colors.len(), m.iter().filter(|c| **c != 0).count());
+        assert_eq!(colors[0], KeyColor { code: 41, rgb: [0xEE, 0x12, 0x9A] });
+        assert!(colors.contains(&KeyColor { code: 167_837_696, rgb: [1, 2, 3] }));
+    }
+
+    #[test]
+    fn layout_keys_all_have_a_matrix_position() {
+        // 界面键位数据里的每个非旋钮键都要能找到矩阵位置，否则那个键改不了色
+        let js = include_str!("../../../../../app/ui/js/keyboards/nj98.js");
+        let body = &js[js.find("= [").unwrap() + 2..js.rfind(']').unwrap() + 1];
+        let mut checked = 0;
+        for entry in body.trim_start_matches('[').trim_end_matches(']').split("],[") {
+            let parts: Vec<&str> = entry.trim_matches(|c| c == '[' || c == ']').split(',').collect();
+            let code: u32 = parts[parts.len() - 6].parse().unwrap();
+            let knob = parts[parts.len() - 1] == "1";
+            if !knob {
+                assert!(matrix_index(nj98_matrix(), code).is_some(), "键码 {code} 找不到矩阵位置");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 98, "只检查了 {checked} 个键");
+    }
+
+    #[test]
+    fn speed_and_brightness_levels() {
+        let speeds = [10000, 6000, 4000, 2500, 1000].map(|p| speed_of(F, p));
+        assert_eq!(speeds, [0, 1, 2, 3, 4]);
+        let levels = [0, 1, 25, 26, 100].map(|i| brightness_of(F, i));
+        assert_eq!(levels, [4, 1, 1, 2, 4]);
+    }
+}
