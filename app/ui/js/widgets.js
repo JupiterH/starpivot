@@ -1,10 +1,9 @@
 // 界面控件。结构和交互在这里，外观由布局 CSS + 主题决定。
 import { h, put, toast } from "./dom.js";
 import { pct, pctText, typeText, isLow, ageText, etaText, etaPendingText } from "./model.js";
-import { NJ98 } from "./keyboards/nj98.js";
-import { hasCustomImage, hasCustomModel } from "./images.js";
-
-const KEYBOARD_LAYOUTS = { nj98: NJ98 };
+import { KEYBOARD_LAYOUTS, keysOf, knobOf } from "./keyboards/index.js";
+import { hasCustomImage, hasCustomModel, refresh3d } from "./images.js";
+import { setPainter } from "./paint.js";
 
 // ---------- 基础 ----------
 export function seg(options, value, onChange, part = "segmented") {
@@ -205,12 +204,15 @@ export function info(d) {
 // ---------- 灯光 ----------
 const EFFECT_NAMES = { off: "关闭", static: "常亮", breathe: "呼吸", cycle: "彩虹循环", custom: "自定义按键" };
 
-function swatches(colors, value, onPick) {
+/** 色块：点色块直接选定；自选颜色拖动时只调 onPreview，关掉取色器（选定）才调 onPick，免得拖一下写一次设备。 */
+function swatches(colors, value, onPick, onPreview = onPick) {
   const box = h("div.swatches", { part: "swatches" });
   const draw = () => put(box,
     colors.map((c) => h("button.swatch", { style: { background: c }, title: c, "aria-pressed": c === value, state: c === value ? "selected" : null,
       onclick: () => { value = c; draw(); onPick(c); } })),
-    h("input.color-input", { type: "color", value, title: "自选颜色", oninput: (e) => { value = e.target.value; onPick(value); } }));
+    h("input.color-input", { type: "color", value, title: "自选颜色",
+      oninput: (e) => { value = e.target.value; onPreview(value); },
+      onchange: (e) => { value = e.target.value; onPick(value); } }));
   draw();
   return box;
 }
@@ -226,19 +228,26 @@ export function lighting(d, ctx) {
       slider("Home 键亮度", { min: 0, max: 100, step: 5, value: L.home, fmt: (v) => `${v}%`, onInput: (v) => (L.home = v), onCommit: () => ctx.onLight(d) }));
   }
   const box = h("div.stack", { part: "lighting" });
-  const draw = () => put(box,
+  // 灯效切换时只重画这一块：先清掉画笔，只有「自定义按键」的编辑器会重新登记
+  const draw = () => (setPainter(null), put(box,
     d.note ? h("p.notice", { part: "notice" }, d.note) : null,
     h("div.field", {}, h("span.field-label", {}, "灯效"), seg(L.effects.map((e) => [e, EFFECT_NAMES[e]]), L.effect, (v) => { L.effect = v; draw(); ctx.onLight(d); })),
     L.effect === "custom" ? keyPainter(L, ctx) : null,
     ["static", "breathe"].includes(L.effect)
-      ? h("div.field", {}, h("span.field-label", {}, "颜色"), swatches([...ctx.palette, "#ffffff"], L.color, (c) => { L.color = c; ctx.onLight(d); }))
+      ? h("div.field", {}, h("span.field-label", {}, "颜色"), swatches([...ctx.palette, "#ffffff"], L.color,
+        (c) => { L.color = c; ctx.onLight(d); },
+        (c) => { L.color = c; ctx.previewLight?.(d); }))
       : null,
     ["breathe", "cycle"].includes(L.effect)
       ? slider("周期", { min: 1000, max: 20000, step: 500, value: L.period, fmt: (v) => `${(v / 1000).toFixed(1)} 秒`, onInput: (v) => (L.period = v), onCommit: () => ctx.onLight(d) })
       : null,
     ["static", "breathe", "cycle"].includes(L.effect)
       ? slider("亮度", { min: 5, max: 100, step: 5, value: L.bright, fmt: (v) => `${v}%`, onInput: (v) => (L.bright = v), onCommit: () => ctx.onLight(d) })
-      : null);
+      : null,
+    // 键盘里的自定义灯色有自己的亮度档（0–4）
+    L.effect === "custom" && L.live
+      ? slider("亮度", { min: 0, max: 4, step: 1, value: L.customBright, fmt: (v) => `${v} 档`, onInput: (v) => (L.customBright = v), onCommit: () => ctx.onLight(d) })
+      : null));
   draw();
   return box;
 }
@@ -247,9 +256,12 @@ export function lighting(d, ctx) {
 export function keyPainter(L, ctx) {
   const layout = KEYBOARD_LAYOUTS[L.layout];
   if (!layout) return h("p.muted", {}, "没有这把键盘的键位数据。");
-  let brush = L.color, erase = false, painting = false;
+  // 画笔颜色记在灯光状态里：页面重画（例如读完键盘颜色）后不会变回默认色
+  let brush = L.brush ?? L.color, erase = false, painting = false;
+  // 一笔（按下到松手）改到的键，松手时一起交给 ctx.onKeys：拖动时不写键盘
+  let stroke = null;
   const pic = () => L.pictures[L.slot];
-  const keys = layout.map(([name, code, x, y, w, hh, knob]) => ({ name, code, x, y: Math.abs(y), w, h: hh, knob }));
+  const keys = keysOf(layout);
   const W = Math.max(...keys.map((k) => k.x + k.w)), H = Math.max(...keys.map((k) => k.y + k.h));
   const label = (n) => ({ "(space)": "", BackSpace: "⌫", "Caps Lock": "Caps", Calculator: "Calc", r_Shift: "Shift", r_Alt: "Alt", r_Ctrl: "Ctrl", num_Enter: "↵" })[n]
     ?? n.replace(/^num_/, "").replace("Page\nUp", "PgUp").replace("Page\nDown", "PgDn").replace("Num\nLock", "Num");
@@ -260,41 +272,78 @@ export function keyPainter(L, ctx) {
     el.style.color = c ? (lum(c) < 140 ? "#fff" : "#222") : "";
     el.dataset.state = c ? "lit" : "";
   };
-  const paint = (el, k) => { if (erase) delete pic()[k.code]; else pic()[k.code] = brush; style(el, k); ctx.onLight(null); };
+  // 改了哪些键告诉 ctx.onKeys（真键盘会写进去；演示设备只更新发光效果）
+  const notify = (changes) => (ctx.onKeys ? ctx.onKeys(changes) : ctx.onLight(null));
+  const paint = (el, k) => {
+    if (erase) delete pic()[k.code]; else pic()[k.code] = brush;
+    style(el, k);
+    if (stroke) stroke[k.code] = erase ? null : brush; else notify({ [k.code]: erase ? null : brush });
+  };
+  // 旋钮画成一个圆（不能涂色），位置见 knobOf
+  const kn = knobOf(keys);
+  // 宽按 W、高按 H 折算百分比，键盘框的宽高比是 W:H，所以实际是正圆
+  const knob = kn && h("div.kb-knob", { part: "knob", title: "旋钮：左转音量减、按下静音、右转音量加",
+    style: { left: ((kn.cx - kn.size / 2) / W) * 100 + "%", top: ((kn.cy - kn.size / 2) / H) * 100 + "%", width: (kn.size / W) * 100 + "%", height: (kn.size / H) * 100 + "%" } });
+  const els = new Map(); // 键码 → 按键元素（3D 上涂色时同步更新这边）
   const board = h("div.kb", { part: "keyboard", style: { aspectRatio: `${W} / ${H}` } },
-    keys.map((k) => {
-      const el = h("button.kb-key", { part: k.knob ? "knob" : "key", title: k.name,
+    knob,
+    keys.filter((k) => !k.knob).map((k) => {
+      const el = h("button.kb-key", { part: "key", title: k.name,
         style: { left: (k.x / W) * 100 + "%", top: (k.y / H) * 100 + "%", width: (k.w / W) * 100 + "%", height: (k.h / H) * 100 + "%" },
         onpointerdown: (e) => {
-          if (k.knob) return;
-          e.preventDefault(); painting = true; paint(el, k);
+          e.preventDefault(); painting = true; stroke = {}; paint(el, k);
           // 只在这次按下期间监听松开，松开后自动移除，重画页面不会累积监听器
-          window.addEventListener("pointerup", () => (painting = false), { once: true });
+          window.addEventListener("pointerup", endStroke, { once: true });
         },
-        onpointerenter: () => { if (painting && !k.knob) paint(el, k); },
-      }, k.knob ? "" : label(k.name));
-      el._k = k; style(el, k);
+        onpointerenter: () => { if (painting) paint(el, k); },
+      }, label(k.name));
+      el._k = k; style(el, k); els.set(k.code, el);
       return el;
     }));
+  // 把画笔登记出去：3D 键盘模型在键帽上涂色时，用同一支笔、同一套「松手再写」
+  const endStroke = () => {
+    painting = false;
+    const done = stroke; stroke = null;
+    if (done && Object.keys(done).length) notify(done);
+  };
+  setPainter({
+    begin: () => { stroke = {}; },
+    paintKey: (code) => { const el = els.get(code); if (el) { paint(el, el._k); refresh3d(); } },
+    end: endStroke,
+  });
   const restyle = () => board.querySelectorAll(".kb-key").forEach((el) => style(el, el._k));
-  const fill = (codes) => { for (const c of codes) erase ? delete pic()[c] : (pic()[c] = brush); restyle(); ctx.onLight(null); };
+  const fill = (codes) => {
+    for (const c of codes) erase ? delete pic()[c] : (pic()[c] = brush);
+    restyle();
+    notify(Object.fromEntries(codes.map((c) => [c, erase ? null : brush])));
+  };
   const byName = (re) => keys.filter((k) => !k.knob && re.test(k.name)).map((k) => k.code);
   const tools = h("div.kb-tools");
   const drawTools = () => put(tools,
     h("div.row", {},
-      swatches([...ctx.palette, "#ffffff"], brush, (c) => { brush = c; erase = false; drawTools(); }),
+      swatches([...ctx.palette, "#ffffff"], brush, (c) => { brush = L.brush = c; erase = false; drawTools(); }, (c) => { brush = L.brush = c; erase = false; }),
       h("button.btn", { part: "button", state: erase ? "selected" : null, onclick: () => { erase = !erase; drawTools(); } }, "橡皮")),
     h("div.kb-quick", {}, h("span.muted", {}, "快速选择"),
       [["WASD", /^[WASD]$/], ["F 区", /^F\d+$/], ["数字行", /^\d$/], ["小键盘", /^num_/], ["方向键", /^[←↑↓→]$/]].map(([t, re]) =>
         h("button.btn.small", { part: "button", onclick: () => fill(byName(re)) }, t)),
       h("button.btn.small", { part: "button", onclick: () => fill(keys.filter((k) => !k.knob).map((k) => k.code)) }, "全部"),
-      h("button.btn.small", { part: "button", onclick: () => { L.pictures[L.slot] = {}; restyle(); ctx.onLight(null); } }, "清空")));
+      h("button.btn.small", { part: "button", onclick: () => {
+        const codes = keys.filter((k) => !k.knob).map((k) => k.code);
+        L.pictures[L.slot] = {}; restyle(); notify(Object.fromEntries(codes.map((c) => [c, null])));
+      } }, "清空"),
+      L.live && ctx.restoreKeys ? h("button.btn.small", { part: "button", title: "恢复成星枢第一次改动这一套之前的颜色", onclick: () => ctx.restoreKeys() }, "恢复原来的颜色") : null));
   drawTools();
+  const slots = L.slots ?? 5;
+  const loading = L.live && !L.loaded?.has(L.slot);
+  if (loading) ctx.loadKeys?.();
   return h("div.stack.kb-editor", {},
-    h("div.field", {}, h("span.field-label", {}, "方案（键盘里能存 5 套）"),
-      seg([0, 1, 2, 3, 4].map((i) => [i, `方案 ${i + 1}`]), L.slot, (v) => { L.slot = v; restyle(); ctx.onLight(null); })),
+    h("div.field", {}, h("span.field-label", {}, `方案（键盘里能存 ${slots} 套）`),
+      seg(Array.from({ length: slots }, (_, i) => [i, `方案 ${i + 1}`]), L.slot, (v) => { L.slot = v; restyle(); ctx.onLight(null); })),
+    loading ? h("p.muted", {}, "正在从键盘读取这一套的颜色…") : null,
     board, tools,
-    h("p.muted", {}, `点按键涂色，按住拖动可以连续涂。共 ${keys.filter((k) => !k.knob).length} 个键，右上角是旋钮。`));
+    h("p.muted", {}, L.live
+      ? `点按键涂色，按住拖动可以连续涂，改动会直接存进键盘。第一次改某一套之前，星枢会先备份它原来的颜色，可以用「恢复原来的颜色」还原。`
+      : `点按键涂色，按住拖动可以连续涂。共 ${keys.filter((k) => !k.knob).length} 个键，右上角是旋钮。`));
 }
 
 // ---------- 性能 ----------

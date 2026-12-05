@@ -84,6 +84,9 @@ impl Driver for Logitech {
     }
 
     fn apply(&mut self, _ctx: &Ctx, key: &str, setting: &Setting) -> Result<(), ApplyError> {
+        if matches!(setting, Setting::CustomLight { .. } | Setting::KeyColors { .. }) {
+            return Err(ApplyError::Failed("这个设备没有单键灯光".into()));
+        }
         let Some(id) = self.keys.get(key).cloned() else { return Err(ApplyError::Failed("设备已断开".into())) };
         let Some(ep) = self.endpoints.iter().find(|e| e.instance == id.0) else {
             return Err(ApplyError::Stale("接收器已拔出".into()));
@@ -102,6 +105,8 @@ impl Driver for Logitech {
                     _ => Err(HidppError::Unsupported(hidpp::led::FEATURE_COLOR_LED_EFFECTS)),
                 }
             }
+            // 前面已经拦下
+            Setting::CustomLight { .. } | Setting::KeyColors { .. } => Ok(()),
         };
         slot.features = d.into_features();
         result.map_err(|e| match e {
@@ -210,6 +215,7 @@ fn read_slot(
         rate,
         zones: slot.zones.clone().unwrap_or_default(),
         eta: None,
+        key_lighting: None,
     };
     slot.last = Some(info.clone());
     Some(info)

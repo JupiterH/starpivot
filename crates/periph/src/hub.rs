@@ -9,15 +9,16 @@ use hidapi::HidApi;
 
 use crate::drivers::{self, ApplyError, Ctx, Driver};
 use crate::history::{History, Point};
-use crate::model::{DeviceInfo, Setting, now};
+use crate::model::{DeviceInfo, KeyColor, Setting, now};
 
 /// 设备列表最长复用多久就重新枚举一次。枚举要打开系统里所有 HID 设备，
 /// 所以平时读电量和改设置都复用上一次的列表（BatteryHub device.rs 的 RESCAN_AFTER）。
 const RESCAN_AFTER: Duration = Duration::from_secs(10 * 60);
 /// 一台设备这一轮没出现时，最多保留多久（灰色显示上次的读数）。
 const KEEP_MISSING: u64 = 10 * 60;
-/// 只补漏的驱动：前面的驱动已经读到的同一设备（VID/PID 相同），它们就不再显示。
-const GAP_FILLERS: [&str; 2] = ["system", "usb"];
+/// 只补漏的驱动：前面的驱动已经读到或认领的同一设备（VID/PID 相同），它们就不再显示。
+/// families 也算：它按 VID/PID 读的接收器，可能已经由专用驱动（如 rongyuan）认出并接管。
+const GAP_FILLERS: [&str; 3] = ["families", "system", "usb"];
 
 pub struct Hub {
     api: HidApi,
@@ -141,13 +142,14 @@ impl Hub {
         let mut fresh: Vec<(usize, DeviceInfo)> = Vec::new();
         let mut hid_ids: HashSet<(u16, u16)> = HashSet::new();
         for (i, d) in self.drivers.iter_mut().enumerate() {
-            for mut info in d.poll(&ctx) {
-                // 系统电量和 USB 有线外设只补漏：前面的驱动已经读到的同一设备不再重复显示
-                let gap_filler = GAP_FILLERS.contains(&info.driver);
-                if gap_filler && info.vid.zip(info.pid).is_some_and(|id| hid_ids.contains(&id)) {
+            let found = d.poll(&ctx);
+            let claimed = d.claimed_ids();
+            for mut info in found {
+                // 只补漏的驱动：前面的驱动已经读到或认领的同一设备不再重复显示
+                if GAP_FILLERS.contains(&info.driver) && info.vid.zip(info.pid).is_some_and(|id| hid_ids.contains(&id)) {
                     continue;
                 }
-                if !gap_filler && let Some(id) = info.vid.zip(info.pid) {
+                if let Some(id) = info.vid.zip(info.pid) {
                     hid_ids.insert(id);
                 }
                 // 两个驱动给出同一个 key 时，后来的加个后缀，不互相覆盖
@@ -156,6 +158,7 @@ impl Hub {
                 }
                 fresh.push((i, info));
             }
+            hid_ids.extend(claimed);
         }
 
         let now = now();
@@ -210,6 +213,26 @@ impl Hub {
         }
     }
 
+    /// 读一台键盘第 `slot` 套自定义灯色。句柄失效时和改设置一样重新枚举后再试一次。
+    pub fn key_colors(&mut self, key: &str, slot: u8) -> Result<Vec<KeyColor>, String> {
+        let Some(&(i, ref info)) = self.known.get(key) else { return Err("设备已断开".into()) };
+        if !info.online {
+            return Err("设备在睡眠或已关机，唤醒后再试".into());
+        }
+        let ctx = Ctx { api: &self.api, rescanned: false };
+        match self.drivers[i].key_colors(&ctx, key, slot) {
+            Err(ApplyError::Stale(e)) => {
+                if !self.rescan() {
+                    return Err(e);
+                }
+                let ctx = Ctx { api: &self.api, rescanned: true };
+                self.drivers[i].poll(&ctx);
+                self.drivers[i].key_colors(&ctx, key, slot).map_err(ApplyError::message)
+            }
+            other => other.map_err(ApplyError::message),
+        }
+    }
+
     /// 设备数据文件的问题（格式错误等），给界面显示。
     pub fn problems(&self) -> Vec<String> {
         self.drivers.iter().flat_map(|d| d.problems()).collect()
@@ -229,6 +252,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakeDriver {
         out: Arc<Mutex<Vec<DeviceInfo>>>,
+        claims: Arc<Mutex<Vec<(u16, u16)>>>,
         results: Arc<Mutex<VecDeque<Result<(), ApplyError>>>>,
         polls: Arc<AtomicUsize>,
         applies: Arc<AtomicUsize>,
@@ -241,6 +265,9 @@ mod tests {
         fn poll(&mut self, _ctx: &Ctx) -> Vec<DeviceInfo> {
             self.polls.fetch_add(1, Ordering::SeqCst);
             self.out.lock().unwrap().clone()
+        }
+        fn claimed_ids(&self) -> Vec<(u16, u16)> {
+            self.claims.lock().unwrap().clone()
         }
         fn apply(&mut self, _ctx: &Ctx, _key: &str, _s: &Setting) -> Result<(), ApplyError> {
             self.applies.fetch_add(1, Ordering::SeqCst);
@@ -315,6 +342,18 @@ mod tests {
             vec![dev("usb", "usb-nj98", Some((0x3151, 0x4015))), dev("usb", "usb-hyperx", Some((0x03F0, 0x0C91)))];
         let keys: Vec<String> = hub(&[&ry, &usb]).hub.poll(false).into_iter().map(|d| d.key).collect();
         assert_eq!(keys, vec!["nj98", "usb-hyperx"]);
+    }
+
+    #[test]
+    fn claimed_receiver_is_not_shown_again() {
+        // NJ98 插着线：rongyuan 读到有线的 NJ98，并认领它的 2.4G 接收器；families 读到的接收器不再显示
+        let (ry, fam) = (FakeDriver::default(), FakeDriver::default());
+        *ry.out.lock().unwrap() = vec![dev("rongyuan", "rongyuan:1021", Some((0x3151, 0x4015)))];
+        *ry.claims.lock().unwrap() = vec![(0x3151, 0x4011)];
+        *fam.out.lock().unwrap() =
+            vec![dev("families", "fam-dongle", Some((0x3151, 0x4011))), dev("families", "fam-other", Some((0x05AC, 0x024F)))];
+        let keys: Vec<String> = hub(&[&ry, &fam]).hub.poll(false).into_iter().map(|d| d.key).collect();
+        assert_eq!(keys, vec!["rongyuan:1021", "fam-other"]);
     }
 
     #[test]

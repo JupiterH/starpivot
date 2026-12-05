@@ -14,4 +14,4 @@ pub mod hub;
 pub mod model;
 
 pub use hub::Hub;
-pub use model::{DeviceInfo, Dpi, Kind, Rate, Setting};
+pub use model::{DeviceInfo, Dpi, KeyColor, KeyLighting, Kind, Rate, Setting};

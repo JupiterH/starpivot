@@ -83,6 +83,30 @@ pub struct DeviceInfo {
     pub zones: Vec<LedZone>,
     /// 剩余时间（或充满时间）估算，由 Hub 按电量历史填写；数据不够时为空。
     pub eta: Option<crate::history::Estimate>,
+    /// 键盘的单键灯光（自定义灯色）；不支持的设备为空。
+    pub key_lighting: Option<KeyLighting>,
+}
+
+/// 键盘的单键灯光：键盘里能存几套自定义灯色、当前在不在用、用的是哪一套。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyLighting {
+    /// 界面用的键位数据名，例如 "nj98"
+    pub layout: String,
+    /// 键盘里能存几套
+    pub slots: u8,
+    /// 当前灯效是不是自定义灯色
+    pub active: bool,
+    /// 当前用的是第几套（从 0 起）；没在用自定义灯色时是 0
+    pub slot: u8,
+    /// 自定义灯色的亮度，0–4
+    pub brightness: u8,
+}
+
+/// 一个键的颜色。`code` 和界面键位数据里的键码一样：普通键是 HID 键码，特殊键（Fn、旋钮等）是 4 字节编码。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyColor {
+    pub code: u32,
+    pub rgb: [u8; 3],
 }
 
 impl DeviceInfo {
@@ -106,6 +130,7 @@ impl DeviceInfo {
             rate: None,
             zones: Vec::new(),
             eta: None,
+            key_lighting: None,
         }
     }
 }
@@ -117,6 +142,16 @@ pub enum Setting {
     Dpi(u16),
     ReportRate(u16),
     Effect(Effect),
+    /// 切到自定义灯色的第 `slot` 套（从 0 起），亮度 0–4。
+    CustomLight {
+        slot: u8,
+        brightness: u8,
+    },
+    /// 改第 `slot` 套里一些键的颜色（黑色就是不亮）。
+    KeyColors {
+        slot: u8,
+        colors: Vec<KeyColor>,
+    },
 }
 
 pub fn now() -> u64 {

@@ -4,11 +4,14 @@
 // * 只在需要时渲染：自动旋转、拖动、灯效动画进行中才逐帧画；静止时停下来，窗口隐藏时浏览器也会停。
 // * 内置模型用代码生成（鼠标、键盘、耳机、手柄、其他），不用厂商模型；用户可以给设备换成自己的 .glb。
 // * 灯光联动：读设备当前的灯效（常亮 / 呼吸 / 彩虹），实时映射到模型的发光部位和底部光晕。
+// * 有键位数据的键盘（如 NJ98）按真实配列生成，自定义灯色时每个键帽显示实际颜色，灯光页上还能直接在键帽上涂色。
 import * as THREE from "../vendor/three/build/three.module.js";
 import { OrbitControls } from "../vendor/three/addons/controls/OrbitControls.js";
 import { RoundedBoxGeometry } from "../vendor/three/addons/geometries/RoundedBoxGeometry.js";
 import { RoomEnvironment } from "../vendor/three/addons/environments/RoomEnvironment.js";
 import { mergeVertices } from "../vendor/three/addons/utils/BufferGeometryUtils.js";
+import { KEYBOARD_LAYOUTS, keysOf, knobOf } from "./keyboards/index.js";
+import { getPainter } from "./paint.js";
 
 let V = null; // 唯一的查看器
 
@@ -55,7 +58,9 @@ function createViewer() {
     renderer, scene, camera, controls, glowLight, shadow,
     root: null, glowMats: [], softMats: [], model: null, d: null, container: null, resize: null, innerAspect: 1, layer: null, view: null,
     autoRotate: false, running: false, dirty: true, interacting: false, lastFrame: 0, prevT: 0, turn0: 0,
+    keycaps: null, paintEl: null,
   };
+  setupPainting(v);
   controls.addEventListener("change", () => { v.dirty = true; kick(); });
   controls.addEventListener("start", () => { v.interacting = true; kick(); });
   controls.addEventListener("end", () => { v.interacting = false; });
@@ -274,7 +279,14 @@ function keyboardModel(m) {
     g.add(mesh);
   }
 
-  // 底部灯带：沿底边一圈细灯条，收在外壳下沿（原来是一块比外壳还大的薄板，亮灯时像垫了一块粉色底板）
+  const glowB = underglow(g, W, D, m);
+  g.rotation.x = 0.06;
+  // 键帽背光也跟着灯效发光（亮度低一些）
+  return { group: g, glow: [glowB], soft: [keyMat] };
+}
+
+/** 底部灯带：沿底边一圈细灯条，收在外壳下沿（原来是一块比外壳还大的薄板，亮灯时像垫了一块粉色底板）。 */
+function underglow(g, W, D, m) {
   const glowB = m.glow();
   const hw = W / 2 - 0.02, hd = D / 2 - 0.02, cr = 0.05;
   const edge = [];
@@ -286,9 +298,58 @@ function keyboardModel(m) {
   }
   const curve = new THREE.CatmullRomCurve3(edge, true, "centripetal");
   g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 240, 0.012, 8, true), glowB));
+  return glowB;
+}
+
+// ---- 按键位数据生成的键盘（例如 NJ98 的 98 键配列） ----
+// 键位数据的坐标里键距约 41、键帽只画了 29×30；1 个键距对齐通用模型的 1u = 0.19。
+// 键帽按「键距 − 一点缝」放大，看起来像真键盘。同样大小的键帽用一个实例化网格画，每个实例单独着色，
+// 自定义灯色时显示每个键实际的颜色；userData.keys 记着每个实例是哪个键，在键帽上涂色时用来找键。
+const PX = 0.19 / 41;
+const CAP_GROW = 8;
+
+function layoutKeyboardModel(m, layout) {
+  const keys = keysOf(layout), plain = keys.filter((k) => !k.knob), kn = knobOf(keys);
+  const xs = plain.flatMap((k) => [k.x, k.x + k.w]).concat(kn ? [kn.cx - kn.size / 2, kn.cx + kn.size / 2] : []);
+  const ys = plain.flatMap((k) => [k.y, k.y + k.h]).concat(kn ? [kn.cy - kn.size / 2] : []);
+  const x0 = Math.min(...xs) - CAP_GROW / 2, x1 = Math.max(...xs) + CAP_GROW / 2;
+  const y0 = Math.min(...ys) - CAP_GROW / 2, y1 = Math.max(...ys) + CAP_GROW / 2;
+  const pad = 0.11, capH = 0.09;
+  const W = (x1 - x0) * PX + pad * 2, D = (y1 - y0) * PX + pad * 2;
+  const toX = (x) => (x - (x0 + x1) / 2) * PX, toZ = (y) => (y - (y0 + y1) / 2) * PX;
+
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new RoundedBoxGeometry(W, 0.16, D, 3, 0.06), m.body));
+  const keyMat = m.light.clone();
+  keyMat.emissive = new THREE.Color(0x000000);
+  const bySize = new Map();
+  for (const k of plain) {
+    const id = `${k.w}x${k.h}`;
+    if (!bySize.has(id)) bySize.set(id, []);
+    bySize.get(id).push(k);
+  }
+  const keycaps = [], mtx = new THREE.Matrix4(), white = new THREE.Color(1, 1, 1);
+  for (const list of bySize.values()) {
+    const { w, h } = list[0];
+    const geo = new RoundedBoxGeometry((w + CAP_GROW) * PX, capH, (h + CAP_GROW) * PX, 2, 0.026);
+    const mesh = new THREE.InstancedMesh(geo, keyMat, list.length);
+    list.forEach((k, i) => {
+      mesh.setMatrixAt(i, mtx.makeTranslation(toX(k.x + k.w / 2), 0.12, toZ(k.y + k.h / 2)));
+      mesh.setColorAt(i, white);
+    });
+    mesh.userData.keys = list;
+    keycaps.push(mesh);
+    g.add(mesh);
+  }
+  if (kn) {
+    const r = (kn.size * PX) / 2 * 1.1;
+    const knob = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.15, 48), m.trim);
+    knob.position.set(toX(kn.cx), 0.13, toZ(kn.cy));
+    g.add(knob);
+  }
+  const glowB = underglow(g, W, D, m);
   g.rotation.x = 0.06;
-  // 键帽背光也跟着灯效发光（亮度低一些）
-  return { group: g, glow: [glowB], soft: [keyMat] };
+  return { group: g, glow: [glowB], soft: [keyMat], keycaps };
 }
 
 function headsetModel(m) {
@@ -460,7 +521,10 @@ function genericModel(m) {
 
 const BUILDERS = { mouse: mouseModel, keyboard: keyboardModel, headset: headsetModel, pad: gamepadModel };
 
-function builtinModel(type) {
+function builtinModel(type, d) {
+  // 有键位数据的键盘按真实配列生成，其余用通用模型
+  const layout = type === "keyboard" ? KEYBOARD_LAYOUTS[d?.lighting?.layout] : null;
+  if (layout) return layoutKeyboardModel(materials(), layout);
   return (BUILDERS[type] ?? genericModel)(materials());
 }
 
@@ -611,16 +675,97 @@ const animatedLight = (d) => d?.online !== false && ["breathe", "cycle"].include
 
 function applyLighting(v, t) {
   const { color, k } = lightingNow(v.d, t);
+  // 按键位生成的键盘在自定义灯色时，每个键帽显示自己的颜色，不再整体泛一层主题色
+  const perKey = !!v.keycaps && v.d?.lighting?.effect === "custom" && v.d.online !== false;
   for (const mat of v.glowMats) {
     mat.emissive.copy(color);
     mat.emissiveIntensity = 2.2 * k;
   }
   for (const mat of v.softMats) {
     mat.emissive.copy(color);
-    mat.emissiveIntensity = 0.35 * k;
+    mat.emissiveIntensity = perKey ? 0 : 0.35 * k;
   }
+  if (v.keycaps) applyKeyColors(v, perKey);
   v.glowLight.color.copy(color);
   v.glowLight.intensity = 3 * k;
+}
+
+const keyTint = new THREE.Color(), keyBase = new THREE.Color(1, 1, 1);
+
+/** 每个键帽的颜色：自定义灯色时用编辑器里当前那一套的颜色（不亮的键是白色键帽），否则全部白色。 */
+function applyKeyColors(v, perKey) {
+  const L = v.d?.lighting;
+  const pic = perKey ? L.pictures?.[L.slot] ?? {} : null;
+  for (const mesh of v.keycaps) {
+    mesh.userData.keys.forEach((k, i) => {
+      const c = pic?.[k.code];
+      mesh.setColorAt(i, c ? keyTint.set(c) : keyBase);
+    });
+    mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+// ---------- 在键帽上涂色 ----------
+// 灯光页的单键编辑器登记了画笔（paint.js）时：在键帽上按下开始一笔，拖过的键都涂上，松手交给编辑器提交；
+// 按在键帽以外的地方照常旋转模型。用捕获阶段的监听器抢在 OrbitControls 前面，点中键帽时不让它开始旋转。
+
+function setupPainting(v) {
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const keyAt = (x, y) => {
+    if (!v.keycaps) return null;
+    const r = v.renderer.domElement.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    ndc.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, v.camera);
+    const hit = ray.intersectObjects(v.keycaps, false)[0];
+    return hit ? hit.object.userData.keys[hit.instanceId] : null;
+  };
+  v.onPaintDown = (e) => {
+    const p = getPainter();
+    if (!p || e.button !== 0) return;
+    const k = keyAt(e.clientX, e.clientY);
+    if (!k) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    const el = v.paintEl;
+    const done = new Set([k.code]);
+    let lx = e.clientX, ly = e.clientY;
+    p.begin();
+    p.paintKey(k.code);
+    // 鼠标移得快时两次事件之间会隔好几个键：按 3 像素一步补上中间经过的点，划过的键一个不漏
+    const move = (ev) => {
+      const dx = ev.clientX - lx, dy = ev.clientY - ly;
+      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 3));
+      for (let i = 1; i <= steps; i++) {
+        const kk = keyAt(lx + (dx * i) / steps, ly + (dy * i) / steps);
+        if (kk && !done.has(kk.code)) { done.add(kk.code); p.paintKey(kk.code); }
+      }
+      lx = ev.clientX; ly = ev.clientY;
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      p.end();
+      v.dirty = true;
+      kick();
+    };
+    el.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  // 鼠标移到键帽上时显示十字指针，提示这里可以涂
+  v.onPaintHover = (e) => {
+    if (e.buttons) return;
+    v.paintEl.style.cursor = getPainter() && keyAt(e.clientX, e.clientY) ? "crosshair" : "";
+  };
+}
+
+function attachPainting(v, el) {
+  if (v.paintEl === el) return;
+  v.paintEl?.removeEventListener("pointerdown", v.onPaintDown, true);
+  v.paintEl?.removeEventListener("pointermove", v.onPaintHover);
+  v.paintEl = el;
+  el.addEventListener("pointerdown", v.onPaintDown, true);
+  el.addEventListener("pointermove", v.onPaintHover);
 }
 
 // ---------- 渲染循环 ----------
@@ -694,16 +839,17 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
   V ??= createViewer();
   const v = V;
   v.autoRotate = autoRotate;
-  const id = `${d.key}|${d.type}|${modelUrl ?? "builtin"}|${css("--ink", "")}`;
+  const id = `${d.key}|${d.type}|${d.lighting?.layout ?? ""}|${modelUrl ?? "builtin"}|${css("--ink", "")}`;
   // 快速切换设备时，较早发起、较晚加载完的模型不能盖掉新的
   const seq = (v.seq = (v.seq ?? 0) + 1);
   if (v.model !== id) {
-    const built = modelUrl ? await customModel(modelUrl) : builtinModel(d.type);
+    const built = modelUrl ? await customModel(modelUrl) : builtinModel(d.type, d);
     if (seq !== v.seq) { dispose(built.group); return; }
     if (v.root) { v.scene.remove(v.root); dispose(v.root); }
     v.root = built.group;
     v.glowMats = built.glow;
     v.softMats = built.soft ?? [];
+    v.keycaps = built.keycaps ?? null;
     v.scene.add(v.root);
     v.model = id;
     v.type = d.type;
@@ -719,6 +865,7 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
     v.controls.domElement = container;
     v.controls.connect(container);
   }
+  attachPainting(v, container);
   v.resize?.disconnect();
   v.resize = new ResizeObserver(() => relayout(v));
   v.resize.observe(v.layer);

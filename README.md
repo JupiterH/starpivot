@@ -30,11 +30,11 @@ A themeable control center for wireless mice, keyboards and gamepads.</p>
 - **自定义设备图片**：可在各设备的“自定义”页面中替换设备图片；图片无法读取时自动改用线稿。
 - **申请支持新设备**：可一键复制未识别设备的信息（厂商 ID、产品 ID、产品名称、用途页，不含序列号和设备路径），粘贴到 Issue 中提交。
 - **罗技设备**（HID++ 2.0，支持 Unifying / Bolt / LIGHTSPEED 接收器、蓝牙、USB 以及 G 系列耳机）：电量、DPI、回报率和灯光（常亮、呼吸、彩虹循环）。鼠标处于板载配置模式（使用 G HUB 保存在鼠标中的配置）时，回报率由板载配置决定，星枢仅显示该值，不提供修改，也不会切换模式。设备休眠时保留上次读数并以灰色显示。
-- **其他品牌**：索尼 DualSense / DUALSHOCK 4 手柄电量；Keydous NJ98 键盘（有线连接时识别型号、读取电量，支持调整回报率和整体灯效，设置会保存到键盘中）；系统可读取电量的蓝牙设备（macOS 读取系统记录，Windows 读取蓝牙 LE 标准电池服务，例如 Xbox 无线控制器）；以及以 JSON 数据描述的设备（内置 13 份数据、88 个型号，支持用户自行添加），详见 [docs/DEVICES.md](docs/DEVICES.md)。不带电池的 USB 有线鼠标、键盘、耳机和手柄也会列出，显示为有线连接，不读取电量。
+- **其他品牌**：索尼 DualSense / DUALSHOCK 4 手柄电量；Keydous NJ98 键盘（有线或 2.4G 接收器连接均可识别型号、读取电量，支持调整回报率和整体灯效，设置会保存到键盘中；两种连接显示为同一台设备）；系统可读取电量的蓝牙设备（macOS 读取系统记录，Windows 读取蓝牙 LE 标准电池服务，例如 Xbox 无线控制器）；以及以 JSON 数据描述的设备（内置 13 份数据、88 个型号，支持用户自行添加），详见 [docs/DEVICES.md](docs/DEVICES.md)。不带电池的 USB 有线鼠标、键盘、耳机和手柄也会列出，显示为有线连接，不读取电量。
 - **主界面与详情页**：主界面居中展示当前设备，底部为环形设备列表：当前设备居中放大，同时显示 5 台，其余设备在两侧淡出，切换时整排滑动。点击设备进入详情页，可调整灯光、DPI 和按键，并在“自定义”页面中修改名称、图片和 3D 模型。
 - **菜单栏与托盘**：macOS 上标题栏与界面融为一体，菜单栏使用单色图标；Windows 使用自绘标题栏，悬停托盘图标即可查看电量。
 - **自定义主题**：可在主界面“🎨 外观”中切换主题。主题仅由 JSON、CSS 和图片组成，不能包含脚本，详见 [docs/THEMES.md](docs/THEMES.md)。
-- **单键灯光编辑器**：根据键位数据绘制键盘，可通过点击或拖动为单个按键设置颜色（目前为演示功能，使用 Keydous NJ98 的键位）。
+- **单键灯光编辑器**：根据键位数据绘制键盘，可通过点击或拖动为单个按键设置颜色。Keydous NJ98 上直接读写键盘里存的 5 套自定义灯色（有线和 2.4G 都可以）；每一套第一次修改前会自动备份原来的颜色，可一键恢复。
 
 ## 支持情况
 
@@ -49,7 +49,7 @@ A themeable control center for wireless mice, keyboards and gamepads.</p>
 | macOS 系统蓝牙电量 | 电量（实验性） |
 | Windows 蓝牙 LE 电池服务 | 电量（仅限已连接的设备；已在 Windows 11 上使用 Xbox 无线控制器验证） |
 | Xbox 无线控制器、Switch Pro 手柄 | Xbox 控制器通过蓝牙连接时显示电量；暂不支持震动和 Switch Pro 手柄 |
-| Keydous NJ98 | 有线连接：识别型号、电量、回报率和整体灯效（关闭 / 常亮 / 呼吸 / 循环），设置会保存到键盘中。通过 2.4G 接收器连接时显示为“2.4G 键盘”，仅读取电量。单键灯光和按键映射为演示功能 |
+| Keydous NJ98 | 有线和 2.4G 接收器连接：识别型号、电量和充电状态、回报率和整体灯效（关闭 / 常亮 / 呼吸 / 循环），自定义按键灯色（5 套，单键改色、亮度），设置会保存到键盘中；两种连接显示为同一台设备。按键映射为演示功能 |
 | 按键映射 | 演示功能 |
 
 星枢可与 G HUB、Logi Options+ 同时读取电量（每个请求使用独立的软件 ID，不会与这些软件的回包混淆）。如果无法读取，请退出这些软件后再刷新。调整 DPI 或灯光前建议先退出这些软件，以免设置被覆盖。
@@ -96,6 +96,9 @@ cargo run -p periph-cli -- list
 cargo run -p periph-cli -- families          # 列出内置和自定义的设备数据
 cargo run -p periph-cli -- dpi 1600 --name pro
 cargo run -p periph-cli -- rate 500 --name nj98
+cargo run -p periph-cli -- custom 1 2 --name nj98        # 自定义灯色第 1 套、亮度 2
+cargo run -p periph-cli -- keys --name nj98              # 列出这一套里有颜色的键
+cargo run -p periph-cli -- paint 1 41 ff0000 --name nj98 # 第 1 套的 Esc（键码 41）改成红色
 cargo run -p periph-cli -- led static ff0000
 cargo run -p periph-cli -- led breathe 00ff00 4000
 cargo run -p periph-cli -- led cycle

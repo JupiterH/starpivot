@@ -3,7 +3,8 @@ import { debounce, toast } from "./dom.js";
 import * as api from "./api.js";
 import * as store from "./store.js";
 import * as W from "./widgets.js";
-import { fromBackend, effectOf } from "./model.js";
+import { fromBackend, effectOf, pictureOf } from "./model.js";
+import { setPainter } from "./paint.js";
 import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyTheme, palette } from "./themes.js";
 import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
@@ -82,6 +83,25 @@ function updateImages(d) {
   refresh3d();
 }
 
+/** 读键盘第 slot 套的每键颜色到编辑器（每套只读一次，之后以编辑器里的为准）。 */
+function loadKeyColors(d, slot, force = false) {
+  const L = d.lighting;
+  if (!force && L.loaded.has(slot)) return Promise.resolve();
+  return api.keyColors(d.key, slot).then((colors) => {
+    L.pictures[slot] = pictureOf(colors);
+    L.loaded.add(slot);
+    render();
+  });
+}
+
+/** 改单键颜色按设备排队，一批写完再写下一批，保证先涂的先写。 */
+const keyQueue = new Map();
+const keyChain = new Map();
+/** 正在切换自定义灯色套号的设备：切完之前不读颜色，免得读到切换前的那一套。 */
+const switching = new Set();
+const lastKeyTry = new Map();
+const hexRgb = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+
 const actions = {
   onLight(d) {
     d ??= selected();
@@ -89,9 +109,64 @@ const actions = {
     updateImages(d);
     if (d.demo || !d.lighting?.effects) return;
     const L = d.lighting;
-    store.patchMap("lights", d.key, { effect: L.effect, color: L.color, period: L.period, bright: L.bright });
+    store.patchMap("lights", d.key, { effect: L.effect, color: L.color, period: L.period, bright: L.bright, slot: L.slot });
+    if (L.effect === "custom") {
+      if (!L.live) return;
+      // 切到这一套（亮度也写上），再把这一套的颜色读进编辑器
+      switching.add(d.key);
+      debounce("light:" + d.key, 250, () => api.setCustomLight(d.key, L.slot, L.customBright)
+        .then(() => { switching.delete(d.key); return loadKeyColors(d, L.slot); })
+        .catch((e) => { switching.delete(d.key); toast(`自定义灯色设置失败：${e}`, true); }));
+      return;
+    }
     const effect = effectOf(L);
     if (effect) debounce("light:" + d.key, 250, () => api.setEffect(d.key, effect).catch((e) => toast(`灯光设置失败：${e}`, true)));
+  },
+  /** 只更新界面上的发光效果，不写设备（取色器拖动时用）。 */
+  previewLight(d) {
+    if (d) updateImages(d);
+  },
+  /** 单键改色：changes 是 { 键码: "#rrggbb" 或 null（擦掉 = 不亮） }。编辑器在每一笔松手时调一次；
+   *  连续点几下的合并成一次写入（每次写入键盘都会刷一遍灯，还会和按键抢无线通道）。 */
+  onKeys(changes) {
+    const d = selected();
+    if (!d) return;
+    updateImages(d);
+    if (d.demo || !d.lighting?.live) return;
+    const L = d.lighting;
+    let q = keyQueue.get(d.key);
+    if (!q || q.slot !== L.slot) keyQueue.set(d.key, (q = { slot: L.slot, colors: new Map() }));
+    for (const [code, c] of Object.entries(changes)) q.colors.set(+code, c ? hexRgb(c) : [0, 0, 0]);
+    debounce("keys:" + d.key, 600, () => {
+      const job = keyQueue.get(d.key);
+      keyQueue.delete(d.key);
+      if (!job) return;
+      const colors = [...job.colors].map(([code, rgb]) => ({ code, rgb }));
+      const next = (keyChain.get(d.key) ?? Promise.resolve())
+        .then(() => api.setKeyColors(d.key, job.slot, colors))
+        .catch((e) => toast(`键盘灯色没写进去：${e}`, true));
+      keyChain.set(d.key, next);
+    });
+  },
+  /** 编辑器要显示的这一套还没读过：从键盘读（键盘正在用这一套时）。 */
+  loadKeys() {
+    const d = selected();
+    if (!d?.lighting?.live || switching.has(d.key)) return;
+    // 读失败了 10 秒内不再试，免得每次重画都弹一次错
+    const tag = `${d.key}#${d.lighting.slot}`;
+    if (Date.now() - (lastKeyTry.get(tag) ?? 0) < 10000) return;
+    lastKeyTry.set(tag, Date.now());
+    debounce("loadkeys:" + d.key, 50, () => loadKeyColors(d, d.lighting.slot).catch((e) => toast(`读键盘灯色失败：${e}`, true)));
+  },
+  /** 用星枢第一次改动前的备份，把当前这一套恢复成原来的颜色。 */
+  restoreKeys() {
+    const d = selected();
+    if (!d?.lighting?.live) return;
+    const L = d.lighting, slot = L.slot;
+    toast("正在恢复这一套原来的颜色…");
+    api.restoreKeyColors(d.key, slot)
+      .then((colors) => { L.pictures[slot] = pictureOf(colors); L.loaded.add(slot); render(); toast(`已恢复第 ${slot + 1} 套原来的颜色`); })
+      .catch((e) => toast(`恢复失败：${e}`, true));
   },
   setDpi(d, v) {
     if (d.demo) return toast(`DPI → ${v}（演示）`);
@@ -230,6 +305,8 @@ const currentTheme = () => S.themes.find((t) => t.id === store.get("theme")) ?? 
 function go(patch) { Object.assign(S, patch); render(); if (pending) setTimeout(flushPending, 0); }
 
 function render() {
+  // 涂色画笔由灯光页的单键编辑器登记；重画前先清掉，离开灯光页后 3D 模型上就不能涂了
+  setPainter(null);
   // 详情页的设备不在了（断开超过保留时间），回到主界面
   if (S.view === "device" && !selected()) Object.assign(S, { view: "home", editing: null });
   document.body.dataset.layout = LAYOUT;
@@ -255,6 +332,9 @@ function render() {
     root.replaceChildren(Object.assign(document.createElement("pre"), { className: "render-error", textContent: `界面出错：${e?.stack ?? e}` }));
   }
   if (scroll) { const p = root.querySelector("[data-part=panel]"); if (p) p.scrollTop = scroll; }
+  // 详情页的键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色
+  const sd = selected();
+  if (S.view === "device" && sd?.lighting?.effect === "custom" && sd.lighting.live && !sd.lighting.loaded?.has(sd.lighting.slot)) actions.loadKeys();
   // 外观（主题等全局设置）只在主界面出现
   drawPicker({
     visible: S.view === "home", themes: S.themes, theme: currentTheme()?.id, errors: S.themeErrors, deviceProblems: S.deviceProblems,

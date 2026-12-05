@@ -9,7 +9,7 @@ use std::path::Path;
 
 use hidapi::HidApi;
 
-use crate::model::{DeviceInfo, Setting};
+use crate::model::{DeviceInfo, KeyColor, Setting};
 
 pub mod families;
 pub mod logitech;
@@ -53,6 +53,17 @@ pub trait Driver: Send {
     /// 修改一台设备的设置。key 是这个驱动上一轮返回过的设备 key。
     fn apply(&mut self, _ctx: &Ctx, _key: &str, _setting: &Setting) -> Result<(), ApplyError> {
         Err(ApplyError::Failed("这个设备还不支持修改设置".into()))
+    }
+
+    /// 读一台键盘第 `slot` 套自定义灯色里每个键的颜色。只有支持单键灯光的驱动实现。
+    fn key_colors(&mut self, _ctx: &Ctx, _key: &str, _slot: u8) -> Result<Vec<KeyColor>, ApplyError> {
+        Err(ApplyError::Failed("这个设备没有单键灯光".into()))
+    }
+
+    /// 这一轮认领了、但没有作为设备返回的 VID/PID（例如键盘改用线连接时它的 2.4G 接收器）。
+    /// 后面只补漏的驱动看到这些 ID 就不再显示，避免同一把键盘出现两张卡片。
+    fn claimed_ids(&self) -> Vec<(u16, u16)> {
+        Vec::new()
     }
 
     /// 读取数据文件时遇到的问题（只有 families 驱动会有），给界面显示。

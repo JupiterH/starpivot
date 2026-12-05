@@ -58,7 +58,7 @@ export function demoDevices(host) {
     {
       key: "demo:nj98", model: "keydous:nj98", type: "keyboard", brand: "Keydous", name: "NJ98",
       conn: "蓝牙", host, battery: { pct: 62, charging: false }, dpi: null, rate: null,
-      note: "NJ98 的后端还没接入，现在的灯光设置只是演示",
+      note: "演示设备：接上真的 NJ98 后，自定义灯色会直接读写键盘",
       lighting: {
         effects: ["off", "static", "breathe", "cycle", "custom"], effect: "custom", color: "#ec9bbd", period: 6000, bright: 80,
         layout: "nj98", slot: 0,
