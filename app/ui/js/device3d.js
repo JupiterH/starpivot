@@ -10,7 +10,7 @@ import { OrbitControls } from "../vendor/three/addons/controls/OrbitControls.js"
 import { RoundedBoxGeometry } from "../vendor/three/addons/geometries/RoundedBoxGeometry.js";
 import { RoomEnvironment } from "../vendor/three/addons/environments/RoomEnvironment.js";
 import { mergeVertices } from "../vendor/three/addons/utils/BufferGeometryUtils.js";
-import { KEYBOARD_LAYOUTS, keysOf, knobOf } from "./keyboards/index.js";
+import { UNIT, keyboardKeys, knobOf } from "./keyboards/index.js";
 import { getPainter } from "./paint.js";
 
 let V = null; // 唯一的查看器
@@ -301,15 +301,15 @@ function underglow(g, W, D, m) {
   return glowB;
 }
 
-// ---- 按键位数据生成的键盘（例如 NJ98 的 98 键配列） ----
-// 键位数据的坐标里键距约 41、键帽只画了 29×30；1 个键距对齐通用模型的 1u = 0.19。
+// ---- 按键位生成的键盘（例如 NJ98 的 98 键配列，或没有键位数据时按矩阵画的方格） ----
+// 键位坐标里键距是 41（keyboards/index.js 的 UNIT）、1u 键帽 29×30；1 个键距对齐通用模型的 1u = 0.19。
 // 键帽按「键距 − 一点缝」放大，看起来像真键盘。同样大小的键帽用一个实例化网格画，每个实例单独着色，
 // 自定义灯色时显示每个键实际的颜色；userData.keys 记着每个实例是哪个键，在键帽上涂色时用来找键。
-const PX = 0.19 / 41;
+const PX = 0.19 / UNIT;
 const CAP_GROW = 8;
 
-function layoutKeyboardModel(m, layout) {
-  const keys = keysOf(layout), plain = keys.filter((k) => !k.knob), kn = knobOf(keys);
+function layoutKeyboardModel(m, keys) {
+  const plain = keys.filter((k) => !k.knob), kn = knobOf(keys);
   const xs = plain.flatMap((k) => [k.x, k.x + k.w]).concat(kn ? [kn.cx - kn.size / 2, kn.cx + kn.size / 2] : []);
   const ys = plain.flatMap((k) => [k.y, k.y + k.h]).concat(kn ? [kn.cy - kn.size / 2] : []);
   const x0 = Math.min(...xs) - CAP_GROW / 2, x1 = Math.max(...xs) + CAP_GROW / 2;
@@ -522,9 +522,9 @@ function genericModel(m) {
 const BUILDERS = { mouse: mouseModel, keyboard: keyboardModel, headset: headsetModel, pad: gamepadModel };
 
 function builtinModel(type, d) {
-  // 有键位数据的键盘按真实配列生成，其余用通用模型
-  const layout = type === "keyboard" ? KEYBOARD_LAYOUTS[d?.lighting?.layout] : null;
-  if (layout) return layoutKeyboardModel(materials(), layout);
+  // 有键位的键盘（键位数据或按矩阵画的方格）按键位生成，其余用通用模型
+  const keys = type === "keyboard" ? keyboardKeys(d?.lighting) : null;
+  if (keys) return layoutKeyboardModel(materials(), keys);
   return (BUILDERS[type] ?? genericModel)(materials());
 }
 
@@ -839,7 +839,7 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
   V ??= createViewer();
   const v = V;
   v.autoRotate = autoRotate;
-  const id = `${d.key}|${d.type}|${d.lighting?.layout ?? ""}|${modelUrl ?? "builtin"}|${css("--ink", "")}`;
+  const id = `${d.key}|${d.type}|${d.lighting?.layout ?? ""}|${d.lighting?.matrix?.length ?? 0}|${modelUrl ?? "builtin"}|${css("--ink", "")}`;
   // 快速切换设备时，较早发起、较晚加载完的模型不能盖掉新的
   const seq = (v.seq = (v.seq ?? 0) + 1);
   if (v.model !== id) {

@@ -41,6 +41,8 @@ pub struct KeyColors {
     pub matrix: &'static [u32],
     /// 键盘里能存几套自定义灯色
     pub slots: u8,
+    /// 矩阵按列排时每列几个位置（界面没有键位数据时按它画方格）；0 表示不知道
+    pub grid_rows: u8,
 }
 
 /// 认得的型号。
@@ -56,7 +58,7 @@ pub const MODELS: &[Model] = &[Model {
         battery: true,
         report_rate: true,
         effects: true,
-        key_colors: Some(KeyColors { layout: "nj98", matrix: &NJ98_MATRIX, slots: 5 }),
+        key_colors: Some(KeyColors { layout: "nj98", matrix: &NJ98_MATRIX, slots: 5, grid_rows: 6 }),
     },
 }];
 

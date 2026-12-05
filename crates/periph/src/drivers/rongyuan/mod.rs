@@ -29,7 +29,7 @@ use hidpp::led::{EFFECT_BREATHE, EFFECT_CYCLE, EFFECT_OFF, EFFECT_STATIC, Effect
 use super::{ApplyError, Ctx, Driver};
 use crate::model::{DeviceInfo, KeyColor, KeyLighting, Kind, Rate, Setting};
 use family::Family;
-use models::{Link, MODELS, Model};
+use models::{KeyColors, Link, MODELS, Model};
 
 /// 一次改超过这么多个键，就读出整张、改好、整张写回（快：经接收器 7 块约 2 秒；逐键要 250 ms 一个）
 const BULK_KEYS: usize = 8;
@@ -216,7 +216,7 @@ impl Rongyuan {
         }
         if let Some(k) = m.features.key_colors {
             let light = conn.read(f.cmd.get_light);
-            d.key_lighting = Some(key_lighting(f, k.layout, k.slots, light.as_deref()));
+            d.key_lighting = Some(key_lighting(f, &k, light.as_deref()));
         }
         if m.features.effects {
             // 整个键盘当成一个灯区，支持关、常亮、呼吸、循环
@@ -463,12 +463,20 @@ fn picture_payloads(f: &Family, picture: &[u8]) -> Vec<[u8; 65]> {
 }
 
 /// 当前灯效（灯效读命令的回复）→ 单键灯光状态。读不到灯效时按「没在用自定义灯色」处理。
-fn key_lighting(f: &Family, layout: &str, slots: u8, light: Option<&[u8]>) -> KeyLighting {
+fn key_lighting(f: &Family, k: &KeyColors, light: Option<&[u8]>) -> KeyLighting {
     let (active, slot, brightness) = match light.and_then(|r| picture_slot(f, r).map(|s| (s, r[3]))) {
         Some((slot, bright)) => (true, slot, bright.min(f.light.max_brightness)),
         None => (false, 0, 2),
     };
-    KeyLighting { layout: layout.into(), slots, active, slot: slot.min(slots.saturating_sub(1)), brightness }
+    KeyLighting {
+        layout: k.layout.into(),
+        slots: k.slots,
+        active,
+        slot: slot.min(k.slots.saturating_sub(1)),
+        brightness,
+        matrix: k.matrix.iter().map(|&m| ui_code(m)).collect(),
+        grid_rows: k.grid_rows,
+    }
 }
 
 /// 灯效回复里，如果是自定义灯色，返回第几套（选项字节高 4 位）。
@@ -504,10 +512,14 @@ fn picture_colors(matrix: &[u32], picture: &[u8]) -> Vec<KeyColor> {
         .filter(|(_, m)| **m != 0)
         .filter_map(|(i, &m)| {
             let rgb = picture.get(i * 3..i * 3 + 3)?;
-            let code = if m & 0xFFFF_00FF == 0 { m >> 8 } else { m };
-            Some(KeyColor { code, rgb: [rgb[0], rgb[1], rgb[2]] })
+            Some(KeyColor { code: ui_code(m), rgb: [rgb[0], rgb[1], rgb[2]] })
         })
         .collect()
+}
+
+/// 矩阵里的键 → 界面用的键码：普通键 `[0, 0, 键码, 0]` 换回 HID 键码，特殊键保持 4 字节编码。
+fn ui_code(m: u32) -> u32 {
+    if m & 0xFFFF_00FF == 0 { m >> 8 } else { m }
 }
 
 /// 同一把键盘不管有线还是 2.4G，key 都一样，界面上就是同一张卡片。
@@ -626,8 +638,12 @@ mod tests {
         v
     }
 
+    fn nj98_keys() -> KeyColors {
+        MODELS.iter().find(|m| m.id == 1021).and_then(|m| m.features.key_colors).unwrap()
+    }
+
     fn nj98_matrix() -> &'static [u32] {
-        MODELS.iter().find(|m| m.id == 1021).and_then(|m| m.features.key_colors).unwrap().matrix
+        nj98_keys().matrix
     }
 
     #[test]
@@ -736,12 +752,12 @@ mod tests {
     #[test]
     fn custom_light_state_and_payloads() {
         // 2026-12-04 实测：自定义灯色第 1 套 87 0D 04 02 00 00 C8 C8；第 3 套选项是 0x20；常亮不是自定义
-        let s = key_lighting(F, "nj98", 5, Some(&reply(&[0x87, 0x0D, 0x04, 0x02, 0x00, 0x00, 0xC8, 0xC8])));
+        let s = key_lighting(F, &nj98_keys(), Some(&reply(&[0x87, 0x0D, 0x04, 0x02, 0x00, 0x00, 0xC8, 0xC8])));
         assert_eq!((s.active, s.slot, s.brightness, s.slots), (true, 0, 2, 5));
-        let s = key_lighting(F, "nj98", 5, Some(&reply(&[0x87, 0x0D, 0x04, 0x02, 0x20, 0x00, 0xC8, 0xC8])));
+        let s = key_lighting(F, &nj98_keys(), Some(&reply(&[0x87, 0x0D, 0x04, 0x02, 0x20, 0x00, 0xC8, 0xC8])));
         assert_eq!((s.active, s.slot), (true, 2));
-        assert!(!key_lighting(F, "nj98", 5, Some(&reply(&[0x87, 0x01, 0x04, 0x04, 0x07, 0xE0, 0x60, 0x5F]))).active);
-        assert!(!key_lighting(F, "nj98", 5, None).active);
+        assert!(!key_lighting(F, &nj98_keys(), Some(&reply(&[0x87, 0x01, 0x04, 0x04, 0x07, 0xE0, 0x60, 0x5F]))).active);
+        assert!(!key_lighting(F, &nj98_keys(), None).active);
         assert_eq!(picture_slot(F, &reply(&[0x87, 0x0D, 0x04, 0x02, 0x10])), Some(1));
         // 切到第 2 套、亮度 2：07 0D 04 02 10 00 C8 C8，校验在第 8 字节
         assert_eq!(&picture_light_payload(F, 1, 2)[1..9], &[0x07, 0x0D, 0x04, 0x02, 0x10, 0x00, 0xC8, 0xC8]);
@@ -797,22 +813,59 @@ mod tests {
         assert!(colors.contains(&KeyColor { code: 167_837_696, rgb: [1, 2, 3] }));
     }
 
-    #[test]
-    fn layout_keys_all_have_a_matrix_position() {
-        // 界面键位数据里的每个非旋钮键都要能找到矩阵位置，否则那个键改不了色
-        let js = include_str!("../../../../../app/ui/js/keyboards/nj98.js");
-        let body = &js[js.find("= [").unwrap() + 2..js.rfind(']').unwrap() + 1];
-        let mut checked = 0;
-        for entry in body.trim_start_matches('[').trim_end_matches(']').split("],[") {
-            let parts: Vec<&str> = entry.trim_matches(|c| c == '[' || c == ']').split(',').collect();
-            let code: u32 = parts[parts.len() - 6].parse().unwrap();
-            let knob = parts[parts.len() - 1] == "1";
-            if !knob {
-                assert!(matrix_index(nj98_matrix(), code).is_some(), "键码 {code} 找不到矩阵位置");
-                checked += 1;
+    /// 界面键位数据（app/ui/js/keyboards/layouts.js 里的 JSON）里某把键盘的全部键码：模板的键（符号键码按 codes 给值，
+    /// 没给值的跳过）去掉 remove、加上 add 和旋钮。规则和界面的 buildLayout 一样。
+    fn layout_codes(name: &str) -> Option<Vec<u32>> {
+        let js = include_str!("../../../../../app/ui/js/keyboards/layouts.js");
+        let json = &js[js.find("LAYOUT_DATA = ").unwrap() + 14..js.rfind(';').unwrap()];
+        let data: serde_json::Value = serde_json::from_str(json).expect("layouts.js 里的 LAYOUT_DATA 不是严格 JSON");
+        let kb = data["keyboards"].get(name)?;
+        let base = &data["templates"][kb["base"].as_str()?];
+        let removed: Vec<u64> = kb["remove"].as_array().map_or(vec![], |a| a.iter().filter_map(|v| v.as_u64()).collect());
+        let mut codes = Vec::new();
+        for row in base["rows"].as_array()? {
+            for item in row["keys"].as_array()? {
+                let Some(k) = item.as_array() else { continue };
+                let code = match &k[1] {
+                    serde_json::Value::String(sym) => kb["codes"][sym.as_str()].as_u64(),
+                    v => v.as_u64(),
+                };
+                if let Some(c) = code.filter(|c| !removed.contains(c)) {
+                    codes.push(c as u32);
+                }
             }
         }
-        assert!(checked >= 98, "只检查了 {checked} 个键");
+        for k in kb["add"].as_array().into_iter().flatten() {
+            codes.push(k[1].as_u64()? as u32);
+        }
+        for c in kb["knob"]["codes"].as_array().into_iter().flatten() {
+            codes.push(c.as_u64()? as u32);
+        }
+        Some(codes)
+    }
+
+    #[test]
+    fn layout_keys_all_have_a_matrix_position() {
+        // 每个有单键灯光的型号：界面有它的键位数据时，每个键（含旋钮）都要能找到矩阵位置、不能重复，否则那个键改不了色
+        for m in MODELS {
+            let Some(k) = m.features.key_colors else { continue };
+            let Some(codes) = layout_codes(k.layout) else { continue }; // 没有键位数据的按矩阵画方格
+            assert!(codes.len() >= 98 || m.id != 1021, "NJ98 只有 {} 个键", codes.len());
+            for c in &codes {
+                assert!(matrix_index(k.matrix, *c).is_some(), "{} 的键码 {c} 找不到矩阵位置", m.name);
+                assert_eq!(codes.iter().filter(|o| *o == c).count(), 1, "{} 的键码 {c} 重复", m.name);
+            }
+        }
+        // NJ98 的键位数据：98 个键 + 旋钮三段
+        assert_eq!(layout_codes("nj98").map(|c| c.len()), Some(101));
+    }
+
+    #[test]
+    fn matrix_is_sent_for_the_grid_fallback() {
+        // 界面没有键位数据时按矩阵画方格：键码换成界面写法，空位是 0，NJ98 每列 6 个位置
+        let s = key_lighting(F, &nj98_keys(), None);
+        assert_eq!((s.matrix.len(), s.grid_rows), (128, 6));
+        assert_eq!((s.matrix[0], s.matrix[6], s.matrix[65], s.matrix[90]), (41, 0, 167_837_696, 50_369_025));
     }
 
     #[test]

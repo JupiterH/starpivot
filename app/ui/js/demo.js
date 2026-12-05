@@ -1,6 +1,23 @@
 // 演示设备：没有接设备、或在设置里打开「演示模式」时显示。手柄和 NJ98 的后端还没做，
 // 在接入前也只在演示模式里出现。改动只存在内存里。
+import { LAYOUT_DATA } from "./keyboards/layouts.js";
+import { templateKeys } from "./keyboards/index.js";
+
 const MOUSE_BUTTONS = ["左键", "右键", "中键", "前侧键", "后侧键"];
+
+/**
+ * 演示「没有键位数据的键盘」：拿 75% 模板拼一个按列排、每列 6 个位置的键盘矩阵（和容源键盘的矩阵一样的排法），
+ * 界面只拿到矩阵，按它画方格。
+ */
+function demoMatrix() {
+  const matrix = new Array(128).fill(0);
+  let y0 = -1, row = -1;
+  for (const k of templateKeys(LAYOUT_DATA.templates["75"].rows, { fn: 167837696 })) {
+    if (k.y !== y0) { y0 = k.y; row += 1; }
+    matrix[Math.floor(k.x) * 6 + row] = k.code;
+  }
+  return matrix;
+}
 
 const H = 3600;
 
@@ -63,6 +80,17 @@ export function demoDevices(host) {
         effects: ["off", "static", "breathe", "cycle", "custom"], effect: "custom", color: "#ec9bbd", period: 6000, bright: 80,
         layout: "nj98", slot: 0,
         pictures: [{ 26: "#ec9bbd", 4: "#ec9bbd", 22: "#ec9bbd", 7: "#ec9bbd", 41: "#df5a5e", 44: "#f2c84b" }, {}, {}, {}, {}],
+      },
+      buttons: [], demo: true,
+    },
+    {
+      key: "demo:grid", model: "", type: "keyboard", brand: "演示", name: "75% 键盘",
+      conn: "USB", host, battery: null, dpi: null, rate: null,
+      note: "演示设备：星枢还没有这把键盘的键位数据，按键盘矩阵画成方格，照样能涂色",
+      lighting: {
+        effects: ["off", "static", "breathe", "cycle", "custom"], effect: "custom", color: "#7fb3ff", period: 6000, bright: 80,
+        layout: "", matrix: demoMatrix(), gridRows: 6, slot: 0,
+        pictures: [{ 41: "#df5a5e", 26: "#7fb3ff", 4: "#7fb3ff", 22: "#7fb3ff", 7: "#7fb3ff" }, {}, {}, {}, {}],
       },
       buttons: [], demo: true,
     },
