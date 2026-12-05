@@ -19,6 +19,110 @@ const KEEP_MISSING: u64 = 10 * 60;
 /// 只补漏的驱动：前面的驱动已经读到或认领的同一设备（VID/PID 相同），它们就不再显示。
 /// families 也算：它按 VID/PID 读的接收器，可能已经由专用驱动（如 rongyuan）认出并接管。
 const GAP_FILLERS: [&str; 3] = ["families", "system", "usb"];
+/// 通用驱动：只显示名字（usb）或系统给的电量（system），不算真正支持了这台设备。
+const GENERIC: [&str; 2] = ["system", "usb"];
+
+/// 诊断信息里的一个 HID 设备（同一 VID/PID 的各个接口合在一起）。
+struct HidGroup {
+    product: String,
+    maker: String,
+    bus: &'static str,
+    /// 通用驱动把它显示出来了
+    shown: bool,
+    /// 接口号和用途页
+    collections: Vec<String>,
+}
+
+/// 诊断信息排成文字。
+fn format_report(
+    app_version: &str,
+    system: &str,
+    devices: &[DeviceInfo],
+    probes: &[String],
+    hid: &BTreeMap<(u16, u16), HidGroup>,
+) -> String {
+    let id = |vid: Option<u16>, pid: Option<u16>| match vid.zip(pid) {
+        Some((v, p)) => format!("{v:04X}:{p:04X}"),
+        None => "无 VID/PID".into(),
+    };
+    let mut out = format!(
+        "星枢诊断信息（不含序列号和系统路径）
+星枢 {app_version} · {system}
+"
+    );
+    out += &format!(
+        "
+已显示的设备（{}）
+",
+        devices.len()
+    );
+    for d in devices {
+        let mut has = Vec::new();
+        if d.battery.is_some() {
+            has.push("电量");
+        }
+        if d.dpi.is_some() {
+            has.push("DPI");
+        }
+        if d.rate.is_some() {
+            has.push("回报率");
+        }
+        if !d.zones.is_empty() {
+            has.push("灯光");
+        }
+        if d.key_lighting.is_some() {
+            has.push("单键灯色");
+        }
+        let has = if has.is_empty() { "无".to_string() } else { has.join("、") };
+        let offline = if d.online { "" } else { "（离线）" };
+        // 有的设备名自己就带品牌（例如「HyperX Cloud Alpha S」），不重复写
+        let name =
+            if d.brand.is_empty() || d.name.starts_with(&d.brand) { d.name.clone() } else { format!("{} {}", d.brand, d.name) };
+        out += &format!(
+            "- {name}{offline} · {} · {} · 驱动 {} · {} · 型号 {} · 读到：{has}
+",
+            d.conn,
+            id(d.vid, d.pid),
+            d.driver,
+            d.source,
+            d.model
+        );
+    }
+    out += "
+驱动的只读查询
+";
+    if probes.is_empty() {
+        out += "- 没有可以查询的设备
+";
+    }
+    for p in probes {
+        out += &format!(
+            "- {p}
+"
+        );
+    }
+    out += &format!(
+        "
+没有专用驱动的 HID 设备（{}）
+",
+        hid.len()
+    );
+    for ((vid, pid), g) in hid {
+        let shown = if g.shown { "，星枢只显示了名字或系统电量" } else { "" };
+        out += &format!(
+            "{vid:04X}:{pid:04X}  {}  （{}，{}{shown}）
+",
+            g.product, g.maker, g.bus
+        );
+        for c in &g.collections {
+            out += &format!(
+                "  - {c}
+"
+            );
+        }
+    }
+    out
+}
 
 pub struct Hub {
     api: HidApi,
@@ -80,13 +184,19 @@ impl Hub {
         h.finish()
     }
 
-    /// 没被任何驱动认出来的 USB / 蓝牙 HID 设备，整理成一段文字，方便用户申请支持。
-    /// 只含厂商 ID、产品 ID、产品名、接口号和用途页，不含序列号和系统路径。
-    pub fn unrecognized_report(&self) -> String {
-        let known: HashSet<(u16, u16)> = self.known.values().filter_map(|(_, d)| d.vid.zip(d.pid)).collect();
-        // (vid, pid) → (产品名, 厂商名, 总线, 接口号和用途页)
-        type Group = (String, String, &'static str, Vec<String>);
-        let mut groups: BTreeMap<(u16, u16), Group> = BTreeMap::new();
+    /// 诊断信息（文字），用户复制后贴到 GitHub Issue 里申请支持新设备。`app_version` 是星枢的版本。
+    /// 包括系统版本、已显示的设备、各驱动对还不认识的设备做的只读查询、没有专用驱动的 HID 设备。
+    /// 不含序列号和系统路径。会向设备发只读查询，耗时约一两秒。
+    pub fn diagnostics(&mut self, app_version: &str) -> String {
+        let ctx = Ctx { api: &self.api, rescanned: false };
+        let probes: Vec<String> = self.drivers.iter_mut().flat_map(|d| d.diagnose(&ctx)).collect();
+        let devices = self.devices();
+        // 只由通用驱动显示的设备（只有名字或系统电量）也算没有专用驱动
+        let handled: HashSet<(u16, u16)> =
+            devices.iter().filter(|d| !GENERIC.contains(&d.driver)).filter_map(|d| d.vid.zip(d.pid)).collect();
+        let generic: HashSet<(u16, u16)> =
+            devices.iter().filter(|d| GENERIC.contains(&d.driver)).filter_map(|d| d.vid.zip(d.pid)).collect();
+        let mut hid: BTreeMap<(u16, u16), HidGroup> = BTreeMap::new();
         for info in self.api.device_list() {
             let id = (info.vendor_id(), info.product_id());
             let bus = match info.bus_type() {
@@ -94,31 +204,23 @@ impl Hub {
                 hidapi::BusType::Bluetooth => "蓝牙",
                 _ => continue,
             };
-            if id.0 == 0 || known.contains(&id) {
+            if id.0 == 0 || handled.contains(&id) {
                 continue;
             }
-            let g = groups.entry(id).or_insert_with(|| {
-                (
-                    info.product_string().unwrap_or("").to_string(),
-                    info.manufacturer_string().unwrap_or("").to_string(),
-                    bus,
-                    Vec::new(),
-                )
+            let g = hid.entry(id).or_insert_with(|| HidGroup {
+                product: info.product_string().unwrap_or("").to_string(),
+                maker: info.manufacturer_string().unwrap_or("").to_string(),
+                bus,
+                shown: generic.contains(&id),
+                collections: Vec::new(),
             });
-            let coll = format!("接口 {} 用途页 {:04X}:{:04X}", info.interface_number(), info.usage_page(), info.usage());
-            if !g.3.contains(&coll) {
-                g.3.push(coll);
+            let c = format!("接口 {} 用途页 {:04X}:{:04X}", info.interface_number(), info.usage_page(), info.usage());
+            if !g.collections.contains(&c) {
+                g.collections.push(c);
             }
         }
-        let mut out =
-            format!("星枢 {} · {} · 没有识别的 HID 设备 {} 个\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, groups.len());
-        for ((vid, pid), (product, maker, bus, colls)) in groups {
-            out += &format!("\n{vid:04X}:{pid:04X}  {product}  （{maker}，{bus}）\n");
-            for c in colls {
-                out += &format!("  - {c}\n");
-            }
-        }
-        out
+        let system = format!("{} · {}", crate::sysinfo::os_version(), std::env::consts::ARCH);
+        format_report(app_version, &system, &devices, &probes, &hid)
     }
 
     /// 重新枚举 HID 设备（插拔之后、手动刷新时）。
@@ -246,7 +348,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::model::Kind;
+    use crate::model::{Kind, Rate};
 
     /// 假驱动：每轮返回 `out` 里的设备；改设置时依次返回 `results` 里的结果。
     #[derive(Clone, Default)]
@@ -400,5 +502,45 @@ mod tests {
         assert_eq!(a.applies.load(Ordering::SeqCst), 1);
         // 不认识的设备、离线的设备直接拒绝
         assert!(h.apply("nope", &Setting::Dpi(800)).is_err());
+    }
+
+    #[test]
+    fn diagnostics_report_lists_devices_probes_and_unsupported_hid() {
+        let mut kb = dev("rongyuan", "rongyuan:1021", Some((0x3151, 0x4011)));
+        (kb.brand, kb.name, kb.conn, kb.source, kb.model) =
+            ("Keydous".into(), "NJ98".into(), "2.4G 接收器".into(), "容源协议".into(), "keydous:nj98".into());
+        kb.rate = Some(Rate { current: 1000, choices: vec![1000], writable: true });
+        let mut mouse = dev("usb", "usb:1", Some((0x1234, 0x0001)));
+        (mouse.brand, mouse.name) = ("Maker".into(), "Maker Mouse".into());
+        mouse.online = false;
+        let mut hid = BTreeMap::new();
+        hid.insert(
+            (0x1234, 0x0001),
+            HidGroup {
+                product: "Mouse".into(),
+                maker: "Maker".into(),
+                bus: "USB",
+                shown: true,
+                collections: vec!["接口 0 用途页 0001:0002".into()],
+            },
+        );
+        let probes = vec!["容源 yc500 3151:4011：接收器，设备 ID 1021（Keydous NJ98，已支持）".to_string()];
+        let r = format_report("0.2.0", "Windows 11 26H2（26300.9974） · x86_64", &[kb, mouse], &probes, &hid);
+        assert!(r.contains("星枢 0.2.0 · Windows 11 26H2（26300.9974） · x86_64"), "{r}");
+        assert!(
+            r.contains("- Keydous NJ98 · 2.4G 接收器 · 3151:4011 · 驱动 rongyuan · 容源协议 · 型号 keydous:nj98 · 读到：回报率"),
+            "{r}"
+        );
+        assert!(r.contains("- Maker Mouse（离线） · "), "{r}");
+        assert!(r.contains("- 容源 yc500 3151:4011：接收器，设备 ID 1021"), "{r}");
+        assert!(
+            r.contains(
+                "1234:0001  Mouse  （Maker，USB，星枢只显示了名字或系统电量）
+  - 接口 0 用途页 0001:0002"
+            ),
+            "{r}"
+        );
+        // 没有查询结果时也说清楚
+        assert!(format_report("0.2.0", "x", &[], &[], &BTreeMap::new()).contains("没有可以查询的设备"));
     }
 }

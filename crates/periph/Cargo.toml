@@ -20,5 +20,7 @@ windows = { version = "0.62", features = [
   "Devices_Bluetooth_GenericAttributeProfile",
   "Devices_Enumeration",
   "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_System_Registry",
 ] }
 windows-future = "0.3"

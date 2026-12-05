@@ -37,7 +37,7 @@ export function drawPicker(o) {
     o.inApp ? h("div.picker-title", {}, "设备数据", h("small", {}, "放 JSON 描述文件，重启后生效")) : null,
     o.inApp ? h("div.row", {},
       h("button.btn.small", { part: "button", onclick: o.onOpenDevicesDir }, "打开设备数据文件夹"),
-      h("button.btn.small", { part: "button", onclick: o.onCopyUnrecognized }, "复制没识别的设备信息")) : null,
+      h("button.btn.small", { part: "button", onclick: o.onCopyDiagnostics }, "复制诊断信息")) : null,
     o.deviceProblems?.length ? h("div.picker-errors", {}, h("b", {}, "设备读取问题："), o.deviceProblems.map((e) => h("div", {}, e))) : null,
     h("label.picker-demo", {},
       h("input", { type: "checkbox", checked: o.demo, disabled: !o.inApp, onchange: (e) => o.onDemo(e.target.checked) }),

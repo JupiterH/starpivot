@@ -13,6 +13,8 @@
 //! 安全：只向型号表里列出的 VID/PID 的厂商自定义集合（FFFF:0002）发命令，先问设备 ID，
 //! 在型号表里认得（方案、VID/PID 都对得上）才继续；型号没列的功能不读也不写。
 //! 接收器上连的不是认得的键盘时什么都不做，仍由 families 数据读电量。
+//! 例外是诊断导出（用户点「复制诊断信息」时）：向方案厂商 ID 的所有厂商自定义集合发一次只读的设备信息查询，
+//! 找出还不认识的键盘的设备 ID（见 [`Driver::diagnose`]）。
 
 mod family;
 mod models;
@@ -104,6 +106,37 @@ impl Driver for Rongyuan {
 
     fn claimed_ids(&self) -> Vec<(u16, u16)> {
         self.claims.clone()
+    }
+
+    /// 诊断：向方案厂商 ID（yc500 是 3151）的每个厂商自定义集合问一次设备 ID（0x8F，只读），
+    /// 不管型号表里有没有。用来给还不认识的键盘找设备 ID、确认它是不是这个方案。
+    fn diagnose(&mut self, ctx: &Ctx) -> Vec<String> {
+        let mut out = Vec::new();
+        for info in ctx.api.device_list() {
+            if info.usage_page() != 0xFFFF || info.usage() != 0x0002 {
+                continue;
+            }
+            let ids = (info.vendor_id(), info.product_id());
+            let families: Vec<&'static Family> =
+                family::FAMILIES.iter().copied().filter(|f| f.vendor_ids.contains(&ids.0)).collect();
+            if families.is_empty() {
+                continue;
+            }
+            let Ok(dev) = ctx.api.open_path(info.path()) else {
+                out.push(format!("容源 {:04X}:{:04X}：打不开（可能被别的程序占用）", ids.0, ids.1));
+                continue;
+            };
+            for f in families {
+                out.push(format!(
+                    "容源 {} {:04X}:{:04X}：{}",
+                    f.name,
+                    ids.0,
+                    ids.1,
+                    describe_probe(&probe(&dev, f, ids), f, ids)
+                ));
+            }
+        }
+        out
     }
 
     fn apply(&mut self, ctx: &Ctx, key: &str, setting: &Setting) -> Result<(), ApplyError> {
@@ -410,6 +443,64 @@ impl Conn<'_> {
     }
 }
 
+/// 诊断查询的结果。
+#[derive(Debug, PartialEq)]
+enum Probe {
+    /// 问到了设备 ID：经哪种连接、回复的前 8 字节
+    Id(Link, u32, Vec<u8>),
+    /// 接收器回了状态，但键盘不在线
+    Asleep,
+    NoReply,
+}
+
+/// 问一次设备 ID。型号表里有这个 VID/PID 就按表里的连接方式问；没有就先按有线问，问不到再按接收器问
+/// （先问接收器状态，键盘在线才转发）。只发读命令（设备信息、接收器状态、取回复）。
+fn probe(dev: &HidDevice, f: &'static Family, ids: (u16, u16)) -> Probe {
+    let known: Vec<Link> =
+        models::candidates(MODELS, ids).into_iter().filter(|(_, g)| g.name == f.name).map(|(l, _)| l).collect();
+    let links = if known.is_empty() { vec![Link::Wired, Link::Dongle] } else { known };
+    let mut asleep = false;
+    for link in links {
+        if link == Link::Dongle {
+            match dongle_status(dev, f) {
+                Some(true) => {}
+                Some(false) => {
+                    asleep = true;
+                    continue;
+                }
+                None => continue,
+            }
+        }
+        let conn = Conn { dev, link, f };
+        if let Some(r) = conn.read(f.cmd.info)
+            && let Some(id) = parse_device_id(f, &r)
+        {
+            return Probe::Id(link, id, r.iter().take(8).copied().collect());
+        }
+    }
+    if asleep { Probe::Asleep } else { Probe::NoReply }
+}
+
+/// 诊断结果写成一行字：设备 ID、连接方式、回复原文，以及型号表认不认得。
+fn describe_probe(p: &Probe, f: &Family, ids: (u16, u16)) -> String {
+    match p {
+        Probe::Asleep => "是接收器，但键盘不在线（唤醒键盘后再复制一次）".into(),
+        Probe::NoReply => "没有回应设备信息查询（可能不是这个方案）".into(),
+        Probe::Id(link, id, raw) => {
+            let via = if *link == Link::Wired { "有线" } else { "接收器" };
+            let hex: Vec<String> = raw.iter().map(|b| format!("{b:02X}")).collect();
+            let known = match models::find(MODELS, f, *link, ids, *id) {
+                Some(m) => format!("{} {}，已支持", m.brand, m.name),
+                None => match MODELS.iter().find(|m| m.id == *id && m.family.name == f.name) {
+                    Some(m) => format!("型号表里是 {} {}，但没有登记这个 VID/PID", m.brand, m.name),
+                    None => "型号表里还没有".into(),
+                },
+            };
+            format!("{via}，设备 ID {id}（{known}）；回复 {}", hex.join(" "))
+        }
+    }
+}
+
 /// 问接收器键盘在不在线（只问接收器，不转发给键盘）。读不到状态返回 None。
 fn dongle_status(dev: &HidDevice, f: &Family) -> Option<bool> {
     dev.send_feature_report(&request(f, f.cmd.dongle_status)).ok()?;
@@ -709,6 +800,19 @@ mod tests {
         assert_eq!(dongle.iter().map(|(l, f)| (*l, f.name)).collect::<Vec<_>>(), vec![(Link::Dongle, "yc500")]);
         assert_eq!(models::find(MODELS, F, Link::Wired, (0x3151, 0x4015), 1021).map(|m| m.name), Some("NJ98"));
         assert_eq!(models::find(MODELS, F, Link::Dongle, (0x3151, 0x4011), 1021).map(|m| m.name), Some("NJ98"));
+    }
+
+    #[test]
+    fn probe_results_read_as_one_line() {
+        let raw = vec![0x8F, 0xFD, 0x03, 0, 0, 0, 0, 0x70];
+        let line = describe_probe(&Probe::Id(Link::Dongle, 1021, raw.clone()), &YC500, (0x3151, 0x4011));
+        assert_eq!(line, "接收器，设备 ID 1021（Keydous NJ98，已支持）；回复 8F FD 03 00 00 00 00 70");
+        // 认得设备 ID，但 VID/PID 不是表里的
+        let line = describe_probe(&Probe::Id(Link::Wired, 1021, raw.clone()), &YC500, (0x3151, 0x5000));
+        assert!(line.contains("型号表里是 Keydous NJ98，但没有登记这个 VID/PID"), "{line}");
+        let line = describe_probe(&Probe::Id(Link::Wired, 4242, raw), &YC500, (0x3151, 0x5000));
+        assert!(line.starts_with("有线，设备 ID 4242（型号表里还没有）"), "{line}");
+        assert!(describe_probe(&Probe::Asleep, &YC500, (0x3151, 0x4011)).contains("键盘不在线"));
     }
 
     #[test]

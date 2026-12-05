@@ -246,10 +246,12 @@ fn device_history(hub: State<'_, HubState>, key: String, hours: u64) -> Vec<Poin
     hub.with(|h| h.history(&key, hours.min(7 * 24)))
 }
 
-/// 没识别的设备信息（文字），用户复制后申请支持。
+/// 诊断信息（文字），用户复制后贴到 GitHub Issue 申请支持新设备。会向设备发只读查询，放到后台线程。
 #[tauri::command]
-fn unrecognized_devices(hub: State<'_, HubState>) -> String {
-    hub.with(|h| h.unrecognized_report())
+async fn diagnostics(app: AppHandle, hub: State<'_, HubState>) -> Result<String, String> {
+    let version = app.package_info().version.to_string();
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || hub.with(|h| h.diagnostics(&version))).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -448,7 +450,7 @@ fn main() {
             restore_key_colors,
             device_data_problems,
             device_history,
-            unrecognized_devices,
+            diagnostics,
             get_settings,
             set_low_battery_alert,
             set_device_name,

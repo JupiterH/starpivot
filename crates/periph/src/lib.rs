@@ -12,6 +12,7 @@ pub mod drivers;
 pub mod history;
 pub mod hub;
 pub mod model;
+pub mod sysinfo;
 
 pub use hub::Hub;
 pub use model::{DeviceInfo, Dpi, KeyColor, KeyLighting, Kind, Rate, Setting};

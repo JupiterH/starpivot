@@ -9,8 +9,8 @@ export function emptyState(ctx) {
     h("div.row.center", {},
       h("button.btn", { part: "button", onclick: ctx.refresh }, "刷新"),
       h("button.btn.primary", { part: "button", onclick: () => ctx.setDemo(true) }, "看看演示")),
-    ctx.copyUnrecognized ? h("p.muted", {}, "设备插着却没出现？",
-      h("button.btn.small", { part: "button", onclick: ctx.copyUnrecognized }, "复制设备信息，申请支持")) : null);
+    ctx.copyDiagnostics ? h("p.muted", {}, "设备插着却没出现？",
+      h("button.btn.small", { part: "button", onclick: ctx.copyDiagnostics }, "复制诊断信息，申请支持")) : null);
 }
 
 export function tabs(ctx, d, cls = "tabs") {
