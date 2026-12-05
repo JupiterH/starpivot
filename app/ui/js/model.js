@@ -38,7 +38,7 @@ function keyLightingOf(r, saved) {
   if (!kl) return {};
   const cache = keyboardCache(r.key, kl.slots);
   return {
-    layout: kl.layout, slots: kl.slots, live: true,
+    layout: kl.layout, matrix: kl.matrix ?? [], gridRows: kl.grid_rows ?? 0, slots: kl.slots, live: true,
     slot: kl.active ? kl.slot : Math.min(saved?.slot ?? 0, kl.slots - 1),
     customBright: kl.brightness, pictures: cache.pictures, loaded: cache.loaded,
     // 键盘正在用自定义灯色就显示它；没在用时不沿用上次存的「自定义」（键盘可能被别的软件改过）

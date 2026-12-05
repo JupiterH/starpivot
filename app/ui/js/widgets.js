@@ -1,7 +1,7 @@
 // 界面控件。结构和交互在这里，外观由布局 CSS + 主题决定。
 import { h, put, toast } from "./dom.js";
 import { pct, pctText, typeText, isLow, ageText, etaText, etaPendingText } from "./model.js";
-import { KEYBOARD_LAYOUTS, keysOf, knobOf } from "./keyboards/index.js";
+import { KEYBOARD_LAYOUTS, keyboardKeys, knobOf } from "./keyboards/index.js";
 import { hasCustomImage, hasCustomModel, refresh3d } from "./images.js";
 import { setPainter } from "./paint.js";
 
@@ -254,14 +254,13 @@ export function lighting(d, ctx) {
 
 /** 单键改色：按布局数据把键盘画出来，点击或按住拖动涂色。 */
 export function keyPainter(L, ctx) {
-  const layout = KEYBOARD_LAYOUTS[L.layout];
-  if (!layout) return h("p.muted", {}, "没有这把键盘的键位数据。");
+  const keys = keyboardKeys(L);
+  if (!keys) return h("p.muted", {}, "没有这把键盘的键位数据。");
   // 画笔颜色记在灯光状态里：页面重画（例如读完键盘颜色）后不会变回默认色
   let brush = L.brush ?? L.color, erase = false, painting = false;
   // 一笔（按下到松手）改到的键，松手时一起交给 ctx.onKeys：拖动时不写键盘
   let stroke = null;
   const pic = () => L.pictures[L.slot];
-  const keys = keysOf(layout);
   const W = Math.max(...keys.map((k) => k.x + k.w)), H = Math.max(...keys.map((k) => k.y + k.h));
   const label = (n) => ({ "(space)": "", BackSpace: "⌫", "Caps Lock": "Caps", Calculator: "Calc", r_Shift: "Shift", r_Alt: "Alt", r_Ctrl: "Ctrl", num_Enter: "↵" })[n]
     ?? n.replace(/^num_/, "").replace("Page\nUp", "PgUp").replace("Page\nDown", "PgDn").replace("Num\nLock", "Num");
@@ -343,7 +342,7 @@ export function keyPainter(L, ctx) {
     board, tools,
     h("p.muted", {}, L.live
       ? `点按键涂色，按住拖动可以连续涂，改动会直接存进键盘。第一次改某一套之前，星枢会先备份它原来的颜色，可以用「恢复原来的颜色」还原。`
-      : `点按键涂色，按住拖动可以连续涂。共 ${keys.filter((k) => !k.knob).length} 个键，右上角是旋钮。`));
+      : `点按键涂色，按住拖动可以连续涂。共 ${keys.filter((k) => !k.knob).length} 个键${kn ? "，右上角是旋钮" : ""}${KEYBOARD_LAYOUTS[L.layout] ? "" : "（星枢还没有这把键盘的键位数据，按键盘矩阵排成方格）"}。`));
 }
 
 // ---------- 性能 ----------
