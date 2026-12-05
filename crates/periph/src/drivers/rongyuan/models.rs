@@ -21,6 +21,7 @@ pub struct Model {
 }
 
 /// 型号有哪些功能。没列的就不读、也不让改。
+/// 列了的功能还要看实机验证：写入会存进键盘，某种连接下没验证过写入的，只读不改（见 [`Tested`]）。
 #[derive(Clone, Copy)]
 pub struct Features {
     pub battery: bool,
@@ -30,7 +31,50 @@ pub struct Features {
     pub effects: bool,
     /// 自定义单键灯色
     pub key_colors: Option<KeyColors>,
+    /// 插线时各项功能实机验证到哪一步
+    pub wired_tested: Tests,
+    /// 经接收器时各项功能实机验证到哪一步
+    pub dongle_tested: Tests,
 }
+
+impl Features {
+    pub fn tested(&self, link: Link) -> &Tests {
+        match link {
+            Link::Wired => &self.wired_tested,
+            Link::Dongle => &self.dongle_tested,
+        }
+    }
+}
+
+/// 一项功能在一种连接下实机验证到哪一步，带验证日期（方便对照提交记录）。
+/// 只有 [`Tested::ReadWrite`] 才开放修改；读是安全的，没验证也照读。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tested {
+    No,
+    /// 读数和实物对得上
+    Read(&'static str),
+    /// 写入后键盘生效、读回一致
+    ReadWrite(&'static str),
+}
+
+impl Tested {
+    pub fn can_write(self) -> bool {
+        matches!(self, Tested::ReadWrite(_))
+    }
+}
+
+/// 一种连接下各项功能的验证情况。
+#[derive(Clone, Copy, Debug)]
+pub struct Tests {
+    pub battery: Tested,
+    pub report_rate: Tested,
+    pub effects: Tested,
+    pub key_colors: Tested,
+}
+
+/// 什么都没验证过（新型号先这样写，验证一项改一项）。
+#[allow(dead_code)] // 现在只有测试里的型号用到；接新型号时用
+pub const UNTESTED: Tests = Tests { battery: Tested::No, report_rate: Tested::No, effects: Tested::No, key_colors: Tested::No };
 
 #[derive(Clone, Copy)]
 pub struct KeyColors {
@@ -59,6 +103,20 @@ pub const MODELS: &[Model] = &[Model {
         report_rate: true,
         effects: true,
         key_colors: Some(KeyColors { layout: "nj98", matrix: &NJ98_MATRIX, slots: 5, grid_rows: 6 }),
+        // 有线：2026-12-02 接入时验证（PR #10）；单键灯色 2026-12-05 验证（单键写、整张写、按备份恢复，#22）
+        wired_tested: Tests {
+            battery: Tested::Read("2026-12-02"),
+            report_rate: Tested::ReadWrite("2026-12-02"),
+            effects: Tested::ReadWrite("2026-12-02"),
+            key_colors: Tested::ReadWrite("2026-12-05"),
+        },
+        // 2.4G：回报率、灯效 2026-12-03，单键灯色 2026-12-04（PR #16）
+        dongle_tested: Tests {
+            battery: Tested::Read("2026-12-03"),
+            report_rate: Tested::ReadWrite("2026-12-03"),
+            effects: Tested::ReadWrite("2026-12-03"),
+            key_colors: Tested::ReadWrite("2026-12-04"),
+        },
     },
 }];
 
@@ -136,7 +194,63 @@ mod tests {
                 // 套号写在选项字节的高 4 位
                 assert!((1..=16).contains(&k.slots));
             }
+            // 验证情况只能记在型号有的功能、有的连接上；日期写成 YYYY-MM-DD
+            let has = [m.features.battery, m.features.report_rate, m.features.effects, m.features.key_colors.is_some()];
+            for (link, ids) in [(Link::Wired, m.wired), (Link::Dongle, m.dongles)] {
+                let t = m.features.tested(link);
+                for (i, tested) in [t.battery, t.report_rate, t.effects, t.key_colors].into_iter().enumerate() {
+                    if !has[i] || ids.is_empty() {
+                        assert_eq!(tested, Tested::No, "{} 没有第 {i} 项功能或这种连接，却记了验证", m.name);
+                    }
+                    if let Tested::Read(d) | Tested::ReadWrite(d) = tested {
+                        let ok = d.len() == 10
+                            && d.chars().enumerate().all(|(j, c)| if j == 4 || j == 7 { c == '-' } else { c.is_ascii_digit() });
+                        assert!(ok, "{} 的验证日期 {d} 不是 YYYY-MM-DD", m.name);
+                    }
+                }
+                // 电量只读，没有「写」
+                assert!(!matches!(t.battery, Tested::ReadWrite(_)), "{} 的电量不能写", m.name);
+            }
         }
+    }
+
+    /// docs/DEVICES.md 的验证表一行：型号、连接、电量、回报率、灯效、单键灯色。
+    fn doc_row(m: &Model, link: Link) -> Option<String> {
+        let ids = if link == Link::Wired { m.wired } else { m.dongles };
+        if ids.is_empty() {
+            return None;
+        }
+        let ids: Vec<String> = ids.iter().map(|(v, p)| format!("{v:04X}:{p:04X}")).collect();
+        let via = if link == Link::Wired { "有线" } else { "2.4G 接收器" };
+        let t = m.features.tested(link);
+        let cell = |has: bool, tested: Tested| match (has, tested) {
+            (false, _) => "—".to_string(),
+            (true, Tested::No) => "未验证".to_string(),
+            (true, Tested::Read(d)) => format!("读（{d}）"),
+            (true, Tested::ReadWrite(d)) => format!("读写（{d}）"),
+        };
+        Some(format!(
+            "| {} {} | {via} {} | {} | {} | {} | {} |",
+            m.brand,
+            m.name,
+            ids.join("、"),
+            cell(m.features.battery, t.battery),
+            cell(m.features.report_rate, t.report_rate),
+            cell(m.features.effects, t.effects),
+            cell(m.features.key_colors.is_some(), t.key_colors),
+        ))
+    }
+
+    #[test]
+    fn verification_table_in_docs_matches_the_models() {
+        let doc = include_str!("../../../../../docs/DEVICES.md");
+        let start = doc.find("<!-- 容源验证表开始").expect("docs/DEVICES.md 里没有容源验证表");
+        let end = doc[start..].find("<!-- 容源验证表结束").expect("验证表没有结束标记") + start;
+        let in_doc: Vec<&str> =
+            doc[start..end].lines().map(str::trim).filter(|l| l.starts_with("| ") && !l.starts_with("| 型号")).collect();
+        let rows: Vec<String> =
+            MODELS.iter().flat_map(|m| [doc_row(m, Link::Wired), doc_row(m, Link::Dongle)]).flatten().collect();
+        assert_eq!(in_doc, rows, "docs/DEVICES.md 的验证表和型号表不一致，按型号表的顺序改成右边这样");
     }
 
     /// 假设的另一个方案：命令号和 yc500 不同。
@@ -169,7 +283,14 @@ mod tests {
             family: &YC500,
             wired: &[(0x3151, 0x5000)],
             dongles: &[(0x3151, 0x4011)],
-            features: Features { battery: true, report_rate: false, effects: false, key_colors: None },
+            features: Features {
+                battery: true,
+                report_rate: false,
+                effects: false,
+                key_colors: None,
+                wired_tested: UNTESTED,
+                dongle_tested: UNTESTED,
+            },
         },
         Model {
             id: 3000,
@@ -179,7 +300,14 @@ mod tests {
             family: &OTHER,
             wired: &[],
             dongles: &[(0x3151, 0x4011)],
-            features: Features { battery: true, report_rate: false, effects: false, key_colors: None },
+            features: Features {
+                battery: true,
+                report_rate: false,
+                effects: false,
+                key_colors: None,
+                wired_tested: UNTESTED,
+                dongle_tested: UNTESTED,
+            },
         },
     ];
 

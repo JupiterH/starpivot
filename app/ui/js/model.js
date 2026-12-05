@@ -35,7 +35,8 @@ export function pictureOf(colors) {
 /** 单键灯光（键盘支持自定义灯色时）：效果里加上「自定义按键」，带上键位、套数、当前套和亮度。 */
 function keyLightingOf(r, saved) {
   const kl = r.key_lighting;
-  if (!kl) return {};
+  // 这次没有单键灯光（例如这种连接下还没验证过）：不沿用上次存的「自定义」
+  if (!kl) return saved?.effect === "custom" ? { effect: "static" } : {};
   const cache = keyboardCache(r.key, kl.slots);
   return {
     layout: kl.layout, matrix: kl.matrix ?? [], gridRows: kl.grid_rows ?? 0, slots: kl.slots, live: true,
@@ -90,6 +91,10 @@ export function fromBackend(r, host) {
       ? { effects: r.key_lighting ? [...effects, "custom"] : effects, effect: "static", color: "#ec9bbd", period: 4000, bright: 100, ...saved, ...keyLightingOf(r, saved) }
       : null,
     buttons: [], // 改键还没实现
+    // 型号有、但这种连接下还没实机验证过写入的功能：只显示读数，在概览和灯光页说明
+    note: r.unverified?.length
+      ? `${r.unverified.join("、")}在当前连接下还没实机验证过修改。为免把错误的设置存进设备，暂时只显示读数、不开放修改。`
+      : null,
     demo: false,
   };
 }

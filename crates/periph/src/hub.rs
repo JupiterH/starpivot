@@ -73,7 +73,10 @@ fn format_report(
         if d.key_lighting.is_some() {
             has.push("单键灯色");
         }
-        let has = if has.is_empty() { "无".to_string() } else { has.join("、") };
+        let mut has = if has.is_empty() { "无".to_string() } else { has.join("、") };
+        if !d.unverified.is_empty() {
+            has += &format!(" · 这种连接下没验证过、暂不开放修改：{}", d.unverified.join("、"));
+        }
         let offline = if d.online { "" } else { "（离线）" };
         // 有的设备名自己就带品牌（例如「HyperX Cloud Alpha S」），不重复写
         let name =

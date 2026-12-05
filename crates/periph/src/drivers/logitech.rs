@@ -216,6 +216,7 @@ fn read_slot(
         zones: slot.zones.clone().unwrap_or_default(),
         eta: None,
         key_lighting: None,
+        unverified: Vec::new(),
     };
     slot.last = Some(info.clone());
     Some(info)

@@ -29,6 +29,7 @@
 //! 接收器的 0xF7 状态只问接收器本身、不唤醒键盘：回包第 3 字节为 1 表示键盘不在线（睡着、关机或改用线连）。
 //! 经接收器读颜色图时每块第 0 字节偶尔被清成 0；连续写入太快会丢（2026-12-04 实测：间隔 30–150 ms 都会丢，
 //! 200 ms 以上才稳），而且写入没有回应。
+//! 有线改单键颜色后，要过约 200–300 ms 才读得到新颜色（2026-12-05 实测），读回核对要反复读一会儿。
 
 use std::time::Duration;
 
@@ -111,6 +112,8 @@ pub struct Timing {
     /// 写完等键盘存好再读回来核对、最多核对多久
     pub settle: Duration,
     pub confirm_within: Duration,
+    /// 逐键改色后读回核对，读不到新颜色时隔多久再读
+    pub verify_gap: Duration,
     /// 逐键改色时每条命令之间隔多久
     pub key_gap_wired: Duration,
     pub key_gap_dongle: Duration,
@@ -165,6 +168,7 @@ pub const YC500: Family = Family {
         // Keydous 驱动写灯效后等 500 ms；改回报率后要等约 1 s 才读得到新值
         settle: Duration::from_millis(500),
         confirm_within: Duration::from_millis(2500),
+        verify_gap: Duration::from_millis(100),
         key_gap_wired: Duration::from_millis(5),
         // 经接收器 200 ms 以上才稳（2026-12-04 实测）
         key_gap_dongle: Duration::from_millis(250),
