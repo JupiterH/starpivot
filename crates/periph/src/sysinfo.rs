@@ -67,7 +67,7 @@ mod imp {
     pub fn os_version() -> Option<String> {
         let out = std::process::Command::new("sw_vers").arg("-productVersion").output().ok()?;
         let v = String::from_utf8(out.stdout).ok()?;
-        Some(format!("macOS {}", v.trim())).filter(|_| out.status.success())
+        out.status.success().then(|| format!("macOS {}", v.trim()))
     }
 }
 
