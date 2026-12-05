@@ -1,6 +1,7 @@
 //! 命令行冒烟测试工具：
 //!   periph list                         列出所有驱动读到的设备、电量、DPI、灯区
 //!   periph families                     列出内置和用户的设备数据
+//!   periph diagnostics                  打印诊断信息（和界面「复制诊断信息」一样，会向设备发只读查询）
 //!   periph dpi <数值> [--name 关键字]    设置 DPI
 //!   periph rate <Hz> [--name 关键字]     设置回报率
 //!   periph led static <RRGGBB> [--name 关键字]
@@ -32,6 +33,10 @@ fn main() {
     let user_dir = std::env::var_os("PERIPH_DEVICES_DIR").map(PathBuf::from);
     let result = match args.first().map(String::as_str) {
         Some("list") | None => hub(&user_dir).map(|mut h| list(&mut h)),
+        Some("diagnostics") => hub(&user_dir).map(|mut h| {
+            h.poll(true);
+            print!("{}", h.diagnostics(concat!(env!("CARGO_PKG_VERSION"), "（命令行）")));
+        }),
         Some("families") => {
             families(&user_dir);
             Ok(())

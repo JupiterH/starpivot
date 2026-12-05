@@ -70,6 +70,12 @@ pub trait Driver: Send {
     fn problems(&self) -> Vec<String> {
         Vec::new()
     }
+
+    /// 诊断导出（用户点「复制诊断信息」时才调用）：对还不认识的设备做只读查询，每条结果一行文字，
+    /// 帮助接入新型号。只能发确定只读的命令，不能写设备；结果里不放序列号和系统路径。
+    fn diagnose(&mut self, _ctx: &Ctx) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// 内置驱动，按优先级排列：专用驱动在前，通用的数据驱动其次，系统电量和 USB 有线外设最后（只补漏）。

@@ -1,0 +1,56 @@
+name: 申请支持新设备
+description: 星枢认不出你的键盘、鼠标或耳机，或者只显示了名字、电量。贴上诊断信息，我们来接入。
+title: "[新设备] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先在星枢里复制诊断信息：设备列表为空时点「复制诊断信息，申请支持」，或者到「外观」面板点「复制诊断信息」。
+        复制前把设备插好、开机；无线设备先按一下键唤醒。诊断信息不含序列号和系统路径，贴之前也可以自己看一遍。
+  - type: input
+    id: device
+    attributes:
+      label: 设备
+      description: 品牌和型号，例如「Keydous NJ98」。
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: 怎么连的
+      multiple: true
+      options:
+        - USB 线
+        - 2.4G 接收器
+        - 蓝牙
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: 购买链接或官网（可选）
+      description: 方便确认是哪一版。
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断信息
+      description: 把星枢复制出来的诊断信息原样贴在这里。
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: wanted
+    attributes:
+      label: 想要的功能
+      options:
+        - label: 电量
+        - label: DPI
+        - label: 回报率
+        - label: 灯效
+        - label: 单键灯色
+  - type: textarea
+    id: notes
+    attributes:
+      label: 其他说明（可选）
+      description: 例如厂商驱动的名字、你已经发现的问题。

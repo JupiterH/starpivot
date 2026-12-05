@@ -36,6 +36,8 @@ use std::time::Duration;
 pub struct Family {
     /// 方案名（Keydous 驱动里协议类的名字）
     pub name: &'static str,
+    /// 用这个方案的键盘和接收器的厂商 ID。诊断导出时，只向这些厂商的设备发只读的设备信息查询
+    pub vendor_ids: &'static [u16],
     pub cmd: Commands,
     /// 读命令、回报率、单键颜色、整张写入的校验位置（不含报告 ID）
     pub checksum_at: usize,
@@ -117,8 +119,13 @@ pub struct Timing {
     pub picture_gap_dongle: Duration,
 }
 
+/// 所有方案（诊断导出时按厂商 ID 挑要试的）。
+pub const FAMILIES: &[&Family] = &[&YC500];
+
 pub const YC500: Family = Family {
     name: "yc500",
+    // Keydous 驱动设备表里 yc500 方案的 418 个条目都是这个 VID（2026-12-05 统计）
+    vendor_ids: &[0x3151],
     cmd: Commands {
         info: 0x8F,
         battery: 0x83,

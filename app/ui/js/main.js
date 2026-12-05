@@ -189,12 +189,13 @@ async function copyText(text) {
   document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
 }
 
-/** 把没识别的设备信息复制下来，用来申请支持（不含序列号和系统路径）。 */
-async function copyUnrecognized() {
+/** 把诊断信息复制下来，用来申请支持新设备（不含序列号和系统路径）。要向设备发几条只读查询，约一两秒。 */
+async function copyDiagnostics() {
   try {
-    const text = await api.unrecognizedDevices();
+    toast("正在收集诊断信息…");
+    const text = await api.diagnostics();
     await copyText(text);
-    toast("已复制没识别的设备信息，可以贴到 GitHub issue 里申请支持");
+    toast("已复制诊断信息：到 GitHub 的 JupiterH/starpivot 新建 Issue，选「申请支持新设备」，贴进去就行");
   } catch (e) { toast(`复制失败：${e}`, true); }
 }
 
@@ -314,7 +315,7 @@ function render() {
   const ctx = {
     view: S.view, devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
-    go, refresh, imageEl: null, loadHistory, pickImage, clearImage, pickModel, clearModel, renameDevice, copyUnrecognized: api.inApp ? copyUnrecognized : null,
+    go, refresh, imageEl: null, loadHistory, pickImage, clearImage, pickModel, clearModel, renameDevice, copyDiagnostics: api.inApp ? copyDiagnostics : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
     open: (d) => { go({ view: "device", selKey: d.key, section: "overview", editing: null }); window.scrollTo(0, 0); },
     back: () => go({ view: "home", editing: null }),
@@ -345,7 +346,7 @@ function render() {
     onDisplay: (mode) => { store.set("display", mode); applyDisplay(); render(); },
     onAutoRotate: (on) => { store.set("autoRotate", on); applyDisplay(); render(); },
     onOpenDir: () => api.openThemesDir().catch((e) => toast(`打不开主题文件夹：${e}`, true)),
-    alert: S.settings.low_battery_alert, onAlert: setAlert, onCopyUnrecognized: copyUnrecognized,
+    alert: S.settings.low_battery_alert, onAlert: setAlert, onCopyDiagnostics: copyDiagnostics,
     onOpenDevicesDir: () => api.openDevicesDir().catch((e) => toast(`打不开设备数据文件夹：${e}`, true)),
     onReload: reloadThemes,
   });

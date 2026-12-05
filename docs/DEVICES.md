@@ -35,7 +35,7 @@
 - 改设置时如果 HID 句柄失效（拔插过），重新枚举后再试一次；
 - 记电量历史（`history.rs`，存在数据目录的 `history.json`）并给每台在线设备填上剩余时间估算；
 - `hid_fingerprint()`：重新枚举并返回设备列表的指纹。桌面端每 3 秒比较一次，变了就马上读一轮（实测每次约 2 ms）；
-- `unrecognized_report()`：列出没被任何驱动认出来的 USB / 蓝牙 HID 设备，给用户复制去申请支持。
+- `diagnostics()`：诊断信息，给用户复制去申请支持新设备（界面「复制诊断信息」，配 `.github/ISSUE_TEMPLATE/new-device.yml`）。包括星枢和系统版本、已显示的设备、各驱动的只读查询（`Driver::diagnose`，例如容源向 VID 3151 的厂商集合问设备 ID）、没有专用驱动的 USB / 蓝牙 HID 设备（只由 usb、system 通用驱动显示的也算）。不含序列号和系统路径。
 
 ### 新增一个驱动
 
