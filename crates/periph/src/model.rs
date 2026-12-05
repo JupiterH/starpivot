@@ -85,6 +85,9 @@ pub struct DeviceInfo {
     pub eta: Option<crate::history::Estimate>,
     /// 键盘的单键灯光（自定义灯色）；不支持的设备为空。
     pub key_lighting: Option<KeyLighting>,
+    /// 这个型号有、但当前连接下还没实机验证过写入的功能（例如「单键灯色」）。
+    /// 这些功能不给修改控件，界面说明原因。
+    pub unverified: Vec<String>,
 }
 
 /// 键盘的单键灯光：键盘里能存几套自定义灯色、当前在不在用、用的是哪一套。
@@ -135,6 +138,7 @@ impl DeviceInfo {
             zones: Vec::new(),
             eta: None,
             key_lighting: None,
+            unverified: Vec::new(),
         }
     }
 }

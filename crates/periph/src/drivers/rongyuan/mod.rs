@@ -141,12 +141,12 @@ impl Driver for Rongyuan {
 
     fn apply(&mut self, ctx: &Ctx, key: &str, setting: &Setting) -> Result<(), ApplyError> {
         let (path, link, m) = self.paths.get(key).cloned().ok_or_else(|| ApplyError::Failed("找不到这个设备".into()))?;
+        // 写入会存进键盘：型号没有的功能、这种连接下没实机验证过的写入，连设备都不打开
+        allowed(m, link, setting)?;
         let dev = ctx.api.open_path(&path).map_err(|e| ApplyError::Stale(format!("打不开设备：{e}")))?;
         let f = m.family;
         let conn = Conn { dev: &dev, link, f };
-        let unsupported = |what: &str| ApplyError::Failed(format!("{} 不支持{what}", m.name));
         match setting {
-            Setting::ReportRate(_) if !m.features.report_rate => Err(unsupported("改回报率")),
             Setting::ReportRate(hz) => {
                 let code = f.rates.iter().find(|(r, _)| r == hz).map(|(_, c)| *c);
                 let code = code.ok_or_else(|| ApplyError::Failed(format!("不支持 {hz} Hz")))?;
@@ -162,7 +162,6 @@ impl Driver for Rongyuan {
                     Err(ApplyError::Failed(format!("写入后读回的回报率是 {last:?}，没有生效")))
                 }
             }
-            Setting::Effect(_) if !m.features.effects => Err(unsupported("改灯效")),
             Setting::Effect(effect) => {
                 let payload = light_payload(f, effect);
                 conn.write(&payload)?;
@@ -237,6 +236,12 @@ impl Rongyuan {
         };
         d.vid = Some(ids.0);
         d.pid = Some(ids.1);
+        // 型号有、但这种连接下没验证过写入的功能：回报率只显示读数，灯效和单键灯色不给控件
+        let tested = m.features.tested(conn.link);
+        d.unverified = unverified(m, conn.link);
+        if m.features.battery && tested.battery == models::Tested::No {
+            d.source += "，电量读数未实机验证";
+        }
         if m.features.battery {
             d.battery = conn.read(f.cmd.battery).and_then(|r| parse_battery(f, &r));
         }
@@ -244,14 +249,14 @@ impl Rongyuan {
             d.rate = conn.read(f.cmd.get_rate).and_then(|r| parse_report_rate(f, &r)).map(|hz| Rate {
                 current: hz,
                 choices: f.rates.iter().rev().map(|(hz, _)| *hz).collect(),
-                writable: true,
+                writable: tested.report_rate.can_write(),
             });
         }
-        if let Some(k) = m.features.key_colors {
+        if let Some(k) = m.features.key_colors.filter(|_| tested.key_colors.can_write()) {
             let light = conn.read(f.cmd.get_light);
             d.key_lighting = Some(key_lighting(f, &k, light.as_deref()));
         }
-        if m.features.effects {
+        if m.features.effects && tested.effects.can_write() {
             // 整个键盘当成一个灯区，支持关、常亮、呼吸、循环
             let effects = [EFFECT_OFF, EFFECT_STATIC, EFFECT_BREATHE, EFFECT_CYCLE];
             d.zones = vec![LedZone {
@@ -263,6 +268,43 @@ impl Rongyuan {
         self.paths.insert(key, (path.to_owned(), conn.link, m));
         d
     }
+}
+
+/// 这条设置能不能写：型号要有这项功能，而且在这种连接下实机验证过写入。
+fn allowed(m: &Model, link: Link, setting: &Setting) -> Result<(), ApplyError> {
+    let f = &m.features;
+    let t = f.tested(link);
+    let (has, tested, what) = match setting {
+        Setting::ReportRate(_) => (f.report_rate, t.report_rate, "改回报率"),
+        Setting::Effect(_) => (f.effects, t.effects, "改灯效"),
+        Setting::CustomLight { .. } | Setting::KeyColors { .. } => (f.key_colors.is_some(), t.key_colors, "改单键灯色"),
+        Setting::Dpi(_) => return Err(ApplyError::Failed("键盘没有 DPI".into())),
+    };
+    if !has {
+        Err(ApplyError::Failed(format!("{} 不支持{what}", m.name)))
+    } else if !tested.can_write() {
+        Err(ApplyError::Failed(format!("{} 在{}下还没实机验证过{what}，暂时不开放", m.name, link_name(link))))
+    } else {
+        Ok(())
+    }
+}
+
+fn link_name(link: Link) -> &'static str {
+    match link {
+        Link::Wired => "有线连接",
+        Link::Dongle => "2.4G 接收器",
+    }
+}
+
+/// 型号有、但这种连接下没实机验证过写入的功能名。
+fn unverified(m: &Model, link: Link) -> Vec<String> {
+    let t = m.features.tested(link);
+    let f = &m.features;
+    [(f.report_rate, t.report_rate, "回报率"), (f.effects, t.effects, "灯效"), (f.key_colors.is_some(), t.key_colors, "单键灯色")]
+        .into_iter()
+        .filter(|(has, tested, _)| *has && !tested.can_write())
+        .map(|(_, _, name)| name.to_string())
+        .collect()
 }
 
 /// 一条连到键盘的通道：打开的 HID 设备、连接方式和键盘的方案。
@@ -419,16 +461,24 @@ impl Conn<'_> {
                 todo.clear();
                 break;
             }
-            // 只读回改到的那几块，每块读一次
-            let mut chunks: Vec<u8> = todo.iter().map(|(i, _)| (*i as usize * 3 / 64) as u8).collect();
-            chunks.sort_unstable();
-            chunks.dedup();
-            let mut read_back = vec![0u8; f.picture.len()];
-            for c in chunks {
-                let data = self.raw_read(&[f.cmd.get_picture, 0, c]).ok_or_else(|| fail("读回核对失败"))?;
-                read_back[c as usize * 64..c as usize * 64 + 64].copy_from_slice(&data[..64]);
+            // 只读回改到的那几块。键盘要过一会儿才生效（有线约 200–300 ms 后才读得到新颜色，2026-12-05 实测），
+            // 所以在 confirm_within 内反复读，读不到才重写
+            let deadline = Instant::now() + f.timing.confirm_within;
+            loop {
+                let mut chunks: Vec<u8> = todo.iter().map(|(i, _)| (*i as usize * 3 / 64) as u8).collect();
+                chunks.sort_unstable();
+                chunks.dedup();
+                let mut read_back = vec![0u8; f.picture.len()];
+                for c in chunks {
+                    let data = self.raw_read(&[f.cmd.get_picture, 0, c]).ok_or_else(|| fail("读回核对失败"))?;
+                    read_back[c as usize * 64..c as usize * 64 + 64].copy_from_slice(&data[..64]);
+                }
+                todo.retain(|&(i, rgb)| !pixel_matches(&read_back, i, rgb));
+                if todo.is_empty() || Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(f.timing.verify_gap);
             }
-            todo.retain(|&(i, rgb)| !pixel_matches(&read_back, i, rgb));
             if todo.is_empty() {
                 break;
             }
@@ -813,6 +863,37 @@ mod tests {
         let line = describe_probe(&Probe::Id(Link::Wired, 4242, raw), &YC500, (0x3151, 0x5000));
         assert!(line.starts_with("有线，设备 ID 4242（型号表里还没有）"), "{line}");
         assert!(describe_probe(&Probe::Asleep, &YC500, (0x3151, 0x4011)).contains("键盘不在线"));
+    }
+
+    #[test]
+    fn untested_writes_are_refused() {
+        let nj98 = &MODELS[0];
+        let colors = Setting::KeyColors { slot: 0, colors: vec![] };
+        // NJ98 两种连接都验证过全部写入
+        for link in [Link::Wired, Link::Dongle] {
+            assert!(allowed(nj98, link, &colors).is_ok());
+            assert!(allowed(nj98, link, &Setting::ReportRate(1000)).is_ok());
+            assert!(allowed(nj98, link, &Setting::Effect(Effect::Off)).is_ok());
+            assert!(unverified(nj98, link).is_empty());
+        }
+        assert!(allowed(nj98, Link::Dongle, &Setting::Dpi(800)).is_err());
+        // 有线下只验证了回报率和灯效的型号：单键灯色（含切换自定义灯色）不让改
+        let mut partly = *nj98;
+        partly.features.wired_tested.key_colors = models::Tested::Read("2026-12-05");
+        let Err(ApplyError::Failed(why)) = allowed(&partly, Link::Wired, &colors) else {
+            panic!("有线下不该让改单键灯色")
+        };
+        assert!(why.contains("有线连接下还没实机验证过改单键灯色"), "{why}");
+        assert!(allowed(&partly, Link::Wired, &Setting::CustomLight { slot: 0, brightness: 2 }).is_err());
+        assert!(allowed(&partly, Link::Wired, &Setting::ReportRate(1000)).is_ok());
+        assert!(allowed(&partly, Link::Dongle, &colors).is_ok());
+        // 界面据此说明哪些功能暂时不开放
+        assert_eq!(unverified(&partly, Link::Wired), ["单键灯色"]);
+        // 什么都没验证过的型号：功能都列出来，写入全部拒绝
+        let mut fresh = *nj98;
+        fresh.features.wired_tested = models::UNTESTED;
+        assert_eq!(unverified(&fresh, Link::Wired), ["回报率", "灯效", "单键灯色"]);
+        assert!(allowed(&fresh, Link::Wired, &Setting::ReportRate(1000)).is_err());
     }
 
     #[test]
