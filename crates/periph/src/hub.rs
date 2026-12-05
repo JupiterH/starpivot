@@ -133,6 +133,8 @@ pub struct Hub {
     /// 设备第一次出现的顺序，让列表顺序保持稳定。
     order: Vec<String>,
     history: History,
+    /// 上一轮各驱动认领、但没作为设备显示的 VID/PID（例如键盘插着线时它的接收器）
+    claimed: HashSet<(u16, u16)>,
 }
 
 impl Hub {
@@ -154,6 +156,7 @@ impl Hub {
             known: HashMap::new(),
             order: Vec::new(),
             history: History::in_memory(),
+            claimed: HashSet::new(),
         })
     }
 
@@ -192,8 +195,10 @@ impl Hub {
         let probes: Vec<String> = self.drivers.iter_mut().flat_map(|d| d.diagnose(&ctx)).collect();
         let devices = self.devices();
         // 只由通用驱动显示的设备（只有名字或系统电量）也算没有专用驱动
-        let handled: HashSet<(u16, u16)> =
+        // 被驱动认领的（例如键盘插着线时它的接收器）也算有专用驱动
+        let mut handled: HashSet<(u16, u16)> =
             devices.iter().filter(|d| !GENERIC.contains(&d.driver)).filter_map(|d| d.vid.zip(d.pid)).collect();
+        handled.extend(&self.claimed);
         let generic: HashSet<(u16, u16)> =
             devices.iter().filter(|d| GENERIC.contains(&d.driver)).filter_map(|d| d.vid.zip(d.pid)).collect();
         let mut hid: BTreeMap<(u16, u16), HidGroup> = BTreeMap::new();
@@ -243,6 +248,7 @@ impl Hub {
         let ctx = Ctx { api: &self.api, rescanned };
         let mut fresh: Vec<(usize, DeviceInfo)> = Vec::new();
         let mut hid_ids: HashSet<(u16, u16)> = HashSet::new();
+        self.claimed.clear();
         for (i, d) in self.drivers.iter_mut().enumerate() {
             let found = d.poll(&ctx);
             let claimed = d.claimed_ids();
@@ -260,6 +266,7 @@ impl Hub {
                 }
                 fresh.push((i, info));
             }
+            self.claimed.extend(&claimed);
             hid_ids.extend(claimed);
         }
 
