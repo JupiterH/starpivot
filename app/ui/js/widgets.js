@@ -129,17 +129,17 @@ export function modelControls(d, ctx) {
 }
 
 // ---------- 电量曲线 ----------
-const PAST_H = 24, FUTURE_H = 12;
+const FUTURE_H = 12;
 
-/** 过去 24 小时的电量曲线，右边 12 小时是按剩余时间画的虚线预测。数据异步加载。 */
-export function historyChart(d, ctx) {
+/** 过去 pastHours（默认 24）小时的电量曲线，右边 12 小时是按剩余时间画的虚线预测。数据异步加载。 */
+export function historyChart(d, ctx, { pastHours = 24 } = {}) {
   const box = h("div.history", { part: "history" }, h("p.muted", {}, "正在读取电量历史…"));
   if (!d.battery) { box.replaceChildren(); return box; }
-  ctx.loadHistory(d).then((pts) => drawHistory(box, d, pts)).catch(() => box.replaceChildren());
+  ctx.loadHistory(d).then((pts) => drawHistory(box, d, pts, pastHours)).catch(() => box.replaceChildren());
   return box;
 }
 
-function drawHistory(box, d, pts) {
+function drawHistory(box, d, pts, PAST_H) {
   const now = Date.now() / 1000;
   const t0 = now - PAST_H * 3600, t1 = now + FUTURE_H * 3600;
   const W = 360, Hh = 90;
@@ -147,7 +147,7 @@ function drawHistory(box, d, pts) {
   const y = (p) => Hh - (p / 100) * Hh;
   pts = pts.filter((p) => p.t >= t0);
   if (pts.length < 2) {
-    put(box, h("p.muted", {}, "电量数据还不够，用一阵子后这里会出现最近 24 小时的曲线。"));
+    put(box, h("p.muted", {}, `电量数据还不够，用一阵子后这里会出现最近 ${PAST_H} 小时的曲线。`));
     return;
   }
   // 按「新的一段」或「充电状态变化」切开，充电段用强调色
@@ -164,7 +164,7 @@ function drawHistory(box, d, pts) {
   }
   const ns = "http://www.w3.org/2000/svg";
   const el = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
-  const svg = el("svg", { viewBox: `0 0 ${W} ${Hh}`, preserveAspectRatio: "none", class: "history-svg", role: "img", "aria-label": "最近 24 小时电量曲线" });
+  const svg = el("svg", { viewBox: `0 0 ${W} ${Hh}`, preserveAspectRatio: "none", class: "history-svg", role: "img", "aria-label": `最近 ${PAST_H} 小时电量曲线` });
   for (const g of [0, 50, 100]) svg.append(el("line", { x1: 0, x2: W, y1: y(g), y2: y(g), class: "history-grid" }));
   svg.append(el("line", { x1: x(now), x2: x(now), y1: 0, y2: Hh, class: "history-now" }));
   for (const r of runs) {
@@ -180,9 +180,9 @@ function drawHistory(box, d, pts) {
     svg.append(el("polyline", { points: `${x(lastP.t)},${y(lastP.pct)} ${x(tClip)},${y(pClip)}`, class: "history-line forecast" }));
   }
   put(box,
-    h("div.history-head", {}, h("span.field-label", {}, "最近 24 小时"), h("span.muted", {}, d.eta ? "虚线是预测" : "")),
+    h("div.history-head", {}, h("span.field-label", {}, `最近 ${PAST_H} 小时`), h("span.muted", {}, d.eta ? "虚线是预测" : "")),
     svg,
-    h("div.history-axis", {}, h("span", {}, "24 小时前"), h("span", {}, "现在"), h("span", {}, "12 小时后")));
+    h("div.history-axis", {}, h("span", {}, `${PAST_H} 小时前`), h("span", {}, "现在"), h("span", {}, "12 小时后")));
 }
 
 /** 电平表样式的电量格。 */

@@ -15,3 +15,12 @@ tauri-plugin-notification = "2"
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon", "protocol-asset", "image-png"] }
 serde = { version = "1", features = ["derive"] }
+
+# 托盘电量图标：GDI 画字、读任务栏深浅色、不抢焦点地显示托盘卡片（版本和 Tauri 依赖里的一致）
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Registry",
+  "Win32_UI_WindowsAndMessaging",
+] }
