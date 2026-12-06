@@ -407,6 +407,12 @@ fn ui_log(msg: String) {
     eprintln!("[ui] {msg}");
 }
 
+/// Windows 的强调色（"#rrggbb"），给界面的「跟随 Windows 强调色」用；不是 Windows 或读不到时为 null。
+#[tauri::command]
+fn system_accent() -> Option<String> {
+    periph::sysinfo::accent_color()
+}
+
 #[tauri::command]
 fn host_os() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -464,6 +470,7 @@ fn main() {
             open_themes_dir,
             open_devices_dir,
             host_os,
+            system_accent,
             ui_log
         ])
         .setup(|app| {

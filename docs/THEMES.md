@@ -11,8 +11,9 @@
 ## 界面结构和主题
 
 - **布局**只有一种「展台」（id `select`），由程序内置，不提供切换。`body[data-layout]` 固定是 `select`，留着是为了已有主题能继续用。原来的「消息框」（`vn`）和「列表」（`setlist`）已在 2026-12 去掉。
-- **界面分两级**，用 `body[data-view]` 区分：`home` 是主界面（中间展示一台设备，底部列出所有设备和电量），`device` 是设备详情页（左边展示设备，右边是设置面板，分区里有「自定义」）。
-- **主题**决定配色和装饰。用户在主界面右下角「🎨 外观」里选择（详情页不显示这个入口），选择会被记住。
+- **界面**用 `body[data-view]` 区分：`home` 是主界面（中间展示一台设备，底部列出所有设备和电量），`device` 是设备详情页（左边展示设备，右边是设置面板，分区里有「自定义」），`settings` 是设置页（右上角齿轮进入）。
+- **外观**是用户在「设置 → 外观」里选的：浅色 / 深色 / 跟随系统，加一个强调色（可以跟随 Windows 强调色）。外观盖在主题包上：主题包给出浅色、深色两套配色，用户选的强调色会覆盖主题包的 `accent`。
+- **主题包**是高级选项，在「设置 → 主题包」里选择，选择会被记住。内置只有「素白」。
 
 ## 主题包结构
 
@@ -23,12 +24,12 @@ my-theme/
   assets/         图片、字体（可选，只能引用包内文件）
 ```
 
-安装：「外观 → 打开主题文件夹」，把主题文件夹放进去，再点「重新载入主题」。
+安装：「设置 → 主题包 → 打开主题文件夹」，把主题文件夹放进去，再点「重新载入」。
 
 - macOS：`~/Library/Application Support/com.jupiterh.starpivot/themes/<文件夹>/`
 - Windows：`%APPDATA%\com.jupiterh.starpivot\themes\<文件夹>\`
 
-加载失败的主题会被跳过，原因显示在「外观」面板里。
+加载失败的主题会被跳过，原因显示在「设置 → 主题包」里。
 
 ## theme.json
 
@@ -53,6 +54,7 @@ my-theme/
     "displayFont": "Avenir Next Condensed, sans-serif",
     "radius": 10
   },
+  "darkTokens": { "paper": "#121117", "panel": "#1b1922" },
   "images": { "logitech:pro-wireless": "assets/gpw.png" }
 }
 ```
@@ -62,8 +64,9 @@ my-theme/
 | `apiVersion` | 是 | 目前是 `1` |
 | `id` | 是 | 小写字母、数字、连字符，2~41 个字符，不能和已有主题重复 |
 | `name` | 是 | 显示名 |
-| `author` / `version` / `license` / `description` | 否 | 显示在外观面板里；`license` 建议填 |
-| `tokens` | 否 | 配色和字体，转成下表的 CSS 变量。只写这一项就是一套完整主题（见内置的「素白」） |
+| `author` / `version` / `license` / `description` | 否 | 显示在「设置 → 主题包」里；`license` 建议填 |
+| `tokens` | 否 | 配色和字体，转成下表的 CSS 变量。只写这一项就是一套完整主题（浅色） |
+| `darkTokens` | 否 | 深色配色，写法同 `tokens`，只写要变的项，没写的沿用 `tokens`（见内置的「素白」）。没有这一项时，用户选深色也按浅色显示 |
 | `tokens.palette` | 否 | 最多 8 个颜色：灯光取色、设备代表色、彩虹循环动画都用它 |
 | `images` | 否 | 给设备型号换图，值是包内相对路径（不能含 `..`） |
 
@@ -80,7 +83,9 @@ my-theme/
 | `--muted` | `tokens.muted` | 次要文字 |
 | `--line` | `tokens.line` | 分隔线、浅边框 |
 | `--panel` | `tokens.panel` | 卡片、输入框底色 |
-| `--accent` | `tokens.accent` | 选中态、强调（少量使用） |
+| `--accent` | `tokens.accent`，或用户在外观里选的强调色 | 选中态、强调（少量使用） |
+| `--on-accent` | 程序设置 | 放在强调色上的文字颜色（黑或白，按强调色深浅自动选） |
+| `--model-body` / `--model-trim` / `--model-cap` | 程序设置 | 内置 3D 模型的机身、按键 / 滚轮、键帽颜色，深浅色下都不变 |
 | `--palette-1` … `--palette-8` | `tokens.palette` | 配色 |
 | `--font` / `--display` | `tokens.font` / `displayFont` | 正文字体 / 标题字体 |
 | `--radius` | `tokens.radius` | 基础圆角（px） |
@@ -92,9 +97,9 @@ my-theme/
 
 ### 结构钩子
 
-主题 CSS 只应该用 `data-part`、`data-state`、`body[data-view]`、`body[data-layout]`、`body[data-theme]` 选择元素，不要用内部类名。
+主题 CSS 只应该用 `data-part`、`data-state`、`body[data-view]`、`body[data-layout]`、`body[data-theme]`、`html[data-scheme]`（`light` / `dark`，实际用的深浅色）选择元素，不要用内部类名。
 
-**页面**：`app`（页面的根）、`backdrop`（背景层，放装饰用）、`header`、`logo`、`empty`（没有设备）、`toast`、`theme-picker`
+**页面**：`app`（页面的根）、`backdrop`（背景层，放装饰用）、`header`、`logo`、`empty`（没有设备）、`toast`、`settings-button`（右上角齿轮）、`settings-card`（设置页的一组设置）。原来的 `theme-picker`（右下角外观面板）已去掉
 
 **设备**：`device-list`、`device-item`、`device-image`（内含 `img`，或没有图时的 `svg`）、`battery`、`meter`（电平表式电量）、`info`、`card`（小卡片）、`device-name`（设备大标题）、`rename`（标题旁的改名按钮）
 

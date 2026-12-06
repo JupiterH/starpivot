@@ -82,10 +82,11 @@ function contactShadow() {
 
 // ---------- 内置模型（单位：1 ≈ 5 厘米） ----------
 
+// 材质颜色用单独的 --model-* 变量（appearance.js），不用界面的墨色、面板色：深色界面里鼠标仍是石墨黑
 function materials() {
-  const body = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--ink", "#2a2930")), roughness: 0.55, metalness: 0.1 });
-  const trim = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--muted", "#7b7781")), roughness: 0.4, metalness: 0.25 });
-  const light = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--panel", "#fffdf8")), roughness: 0.7 });
+  const body = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--model-body", "#2a2930")), roughness: 0.55, metalness: 0.1 });
+  const trim = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--model-trim", "#7b7781")), roughness: 0.4, metalness: 0.25 });
+  const light = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--model-cap", "#f6f4ef")), roughness: 0.7 });
   const glow = () => new THREE.MeshStandardMaterial({ color: 0x111111, emissive: 0x000000, roughness: 0.3 });
   return { body, trim, light, glow };
 }
@@ -839,7 +840,7 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
   V ??= createViewer();
   const v = V;
   v.autoRotate = autoRotate;
-  const id = `${d.key}|${d.type}|${d.lighting?.layout ?? ""}|${d.lighting?.matrix?.length ?? 0}|${modelUrl ?? "builtin"}|${css("--ink", "")}`;
+  const id = `${d.key}|${d.type}|${d.lighting?.layout ?? ""}|${d.lighting?.matrix?.length ?? 0}|${modelUrl ?? "builtin"}|${css("--model-body", "")}`;
   // 快速切换设备时，较早发起、较晚加载完的模型不能盖掉新的
   const seq = (v.seq = (v.seq ?? 0) + 1);
   if (v.model !== id) {

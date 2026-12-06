@@ -5,6 +5,7 @@ import { h } from "../dom.js";
 import { pct, pctText, typeText, isLow, subtitle } from "../model.js";
 import { deviceImage } from "../images.js";
 import { emptyState, tabs } from "./common.js";
+import { GEAR } from "../settings.js";
 
 /** 设备展示区：名字、设备图、底座和电量卡。onOpen 有值时点设备图进入详情页。 */
 function hero(d, ctx, onOpen) {
@@ -35,11 +36,13 @@ function stage(d, ctx, onOpen) {
 
 const backdrop = () => h("div.sel-bg", { part: "backdrop", "aria-hidden": "true" }, h("i.sel-dots"));
 const logo = () => h("div.sel-logo", { part: "logo" }, h("b", {}, "STAR"), h("span", {}, "✦"), h("b", {}, "PIVOT"));
+/** 右上角齿轮：进设置页（全局设置，不属于哪一台设备）。 */
+const gear = (ctx) => h("button.sel-gear", { type: "button", part: "settings-button", title: "设置", "aria-label": "设置", html: GEAR, onclick: ctx.openSettings });
 
 /** 主界面：所有设备和电量。 */
 function home(root, ctx) {
   const devs = ctx.devices;
-  if (!devs.length) { root.append(h("div.sel", { part: "app", "data-3d-layer": "" }, backdrop(), h("header.sel-top", { part: "header" }, logo()), emptyState(ctx))); return; }
+  if (!devs.length) { root.append(h("div.sel", { part: "app", "data-3d-layer": "" }, backdrop(), h("header.sel-top", { part: "header" }, logo(), gear(ctx)), emptyState(ctx))); return; }
   const d = ctx.selected ?? devs[0];
   const low = devs.filter((x) => x.online !== false && isLow(x));
   const online = devs.filter((x) => x.online !== false).length;
@@ -50,7 +53,8 @@ function home(root, ctx) {
       logo(),
       h("div.row", {},
         h("span.chip", { part: "chip" }, `${devs.length} 台设备 · 在线 ${online}`),
-        low.length ? h("span.chip", { part: "chip", state: "low-battery" }, `${low.map((x) => x.label).join("、")} 电量低`) : null)),
+        low.length ? h("span.chip", { part: "chip", state: "low-battery" }, `${low.map((x) => x.label).join("、")} 电量低`) : null,
+        gear(ctx))),
     h("main.sel-main", {}, stage(d, ctx, () => ctx.open(d))),
     roster(devs, d, ctx)));
 }
@@ -180,7 +184,7 @@ function detail(root, ctx) {
     backdrop(),
     h("header.sel-top", { part: "header" },
       h("button.btn.sel-back", { part: "button", "aria-label": "返回主界面", onclick: ctx.back }, "‹ 返回"),
-      logo()),
+      h("div.row", {}, logo(), gear(ctx))),
     h("main.sel-main.sel-detail", {},
       stage(d, ctx, null),
       h("aside.sel-panel", { part: "panel" }, tabs(ctx, d, "sel-tabs"), h("div.sel-body", {}, ctx.body(d))))));
