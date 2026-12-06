@@ -12,6 +12,7 @@ pub mod drivers;
 pub mod history;
 pub mod hub;
 pub mod model;
+pub mod schemes;
 pub mod sysinfo;
 
 pub use hub::Hub;

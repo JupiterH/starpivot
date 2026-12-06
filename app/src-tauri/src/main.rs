@@ -240,6 +240,60 @@ async fn restore_key_colors(app: AppHandle, hub: State<'_, HubState>, key: Strin
     .map_err(|e| e.to_string())?
 }
 
+// ---------- 灯光方案和套名（periph::schemes，存在数据目录的 light-schemes.json）----------
+
+/// 方案库每次改动都是「读文件 → 改 → 写回」：同一时间只让一个命令做，免得两次改动互相覆盖。
+static SCHEMES: Mutex<()> = Mutex::new(());
+
+fn with_schemes<R>(app: &AppHandle, f: impl FnOnce(&mut periph::schemes::Library) -> Result<R, String>) -> Result<R, String> {
+    let _guard = SCHEMES.lock().unwrap_or_else(|e| e.into_inner());
+    let path = data_file(app, "light-schemes.json").ok_or("找不到数据目录")?;
+    f(&mut periph::schemes::Library::open(&path))
+}
+
+#[tauri::command]
+fn list_schemes(app: AppHandle) -> Result<Vec<periph::schemes::Scheme>, String> {
+    with_schemes(&app, |lib| Ok(lib.list().to_vec()))
+}
+
+/// 存一个新方案。layout：单键方案的键位数据名；body：方案内容（界面定的结构）。
+#[tauri::command]
+fn create_scheme(
+    app: AppHandle,
+    name: String,
+    layout: Option<String>,
+    body: serde_json::Value,
+) -> Result<periph::schemes::Scheme, String> {
+    with_schemes(&app, |lib| lib.create(&name, layout, body, periph::model::now()))
+}
+
+#[tauri::command]
+fn rename_scheme(app: AppHandle, id: String, name: String) -> Result<(), String> {
+    with_schemes(&app, |lib| lib.rename(&id, &name))
+}
+
+#[tauri::command]
+fn update_scheme(app: AppHandle, id: String, body: serde_json::Value) -> Result<(), String> {
+    with_schemes(&app, |lib| lib.update(&id, body))
+}
+
+#[tauri::command]
+fn delete_scheme(app: AppHandle, id: String) -> Result<(), String> {
+    with_schemes(&app, |lib| lib.delete(&id))
+}
+
+/// 一台键盘各套自定义灯色的名字（没起名的是 null）。
+#[tauri::command]
+fn slot_names(app: AppHandle, key: String) -> Result<Vec<Option<String>>, String> {
+    with_schemes(&app, |lib| Ok(lib.slot_names(&key)))
+}
+
+/// 给第 slot 套起名；空名字表示去掉名字。
+#[tauri::command]
+fn set_slot_name(app: AppHandle, key: String, slot: u8, name: String) -> Result<(), String> {
+    with_schemes(&app, |lib| lib.set_slot_name(&key, slot, &name))
+}
+
 /// 某台设备最近 hours 小时的电量历史。
 #[tauri::command]
 fn device_history(hub: State<'_, HubState>, key: String, hours: u64) -> Vec<Point> {
@@ -454,6 +508,13 @@ fn main() {
             key_colors,
             set_key_colors,
             restore_key_colors,
+            list_schemes,
+            create_scheme,
+            rename_scheme,
+            update_scheme,
+            delete_scheme,
+            slot_names,
+            set_slot_name,
             device_data_problems,
             device_history,
             diagnostics,

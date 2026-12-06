@@ -74,3 +74,31 @@ fn decode_effect_info() {
     let p = [0x00, 0x03, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00];
     assert_eq!(decode_zone_effect_info(&p), ZoneEffect { index: 3, id: EFFECT_BREATHE });
 }
+
+#[test]
+fn info_says_whether_zone_effects_can_be_read() {
+    // getInfo 回包：灯区数、非易失能力（2 字节）、扩展能力（2 字节，最低位 = 能读当前灯效，同 Solaar）
+    assert_eq!(decode_led_info(&[0x02, 0x00, 0x00, 0x00, 0x01]), LedInfo { zones: 2, readable: true });
+    assert_eq!(decode_led_info(&[0x01, 0x00, 0x07, 0x00, 0x00]), LedInfo { zones: 1, readable: false });
+    // 老设备回包只有灯区数：当成读不了
+    assert_eq!(decode_led_info(&[0x01]), LedInfo { zones: 1, readable: false });
+}
+
+#[test]
+fn current_zone_effect_decodes_back_to_what_was_written() {
+    // 函数 0x0E 的回包和 setZoneEffect 的参数同一个布局：区域、效果下标、10 字节参数
+    for e in [
+        Effect::Off,
+        Effect::Static { rgb: [0xDB, 0x70, 0x9D] },
+        Effect::Breathe { rgb: [0x00, 0xFF, 0x00], period_ms: 5000, intensity: 100 },
+        Effect::Cycle { period_ms: 10000, intensity: 50 },
+    ] {
+        let reply = set_zone_effect_params(0, &gpw_like_zone(), &e).unwrap();
+        assert_eq!(decode_zone_effect(0, &gpw_like_zone(), &reply), Some(e));
+    }
+    // 回的不是这个区、下标不认识、回包太短：都算读不出来
+    let reply = set_zone_effect_params(1, &gpw_like_zone(), &Effect::Off).unwrap();
+    assert_eq!(decode_zone_effect(0, &gpw_like_zone(), &reply), None);
+    assert_eq!(decode_zone_effect(0, &gpw_like_zone(), &[0x00, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+    assert_eq!(decode_zone_effect(0, &gpw_like_zone(), &[0x00, 0x01, 0xFF]), None);
+}

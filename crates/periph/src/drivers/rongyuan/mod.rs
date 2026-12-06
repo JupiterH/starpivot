@@ -252,9 +252,15 @@ impl Rongyuan {
                 writable: tested.report_rate.can_write(),
             });
         }
-        if let Some(k) = m.features.key_colors.filter(|_| tested.key_colors.can_write()) {
-            let light = conn.read(f.cmd.get_light);
+        // 灯效每轮读一次：单键灯色要知道在不在用、用哪一套；灯效能写时也报当前灯效（界面不用靠上次存的）
+        let wants_light = m.features.effects && tested.effects.can_write();
+        let key_colors = m.features.key_colors.filter(|_| tested.key_colors.can_write());
+        let light = if wants_light || key_colors.is_some() { conn.read(f.cmd.get_light) } else { None };
+        if let Some(k) = key_colors {
             d.key_lighting = Some(key_lighting(f, &k, light.as_deref()));
+        }
+        if wants_light {
+            d.effect = light.as_deref().and_then(|r| parse_light(f, r));
         }
         if m.features.effects && tested.effects.can_write() {
             // 整个键盘当成一个灯区，支持关、常亮、呼吸、循环
@@ -742,6 +748,31 @@ fn light_matches(f: &Family, reply: &[u8], written: &[u8; 65]) -> bool {
     reply.first() == Some(&f.cmd.get_light) && reply.get(1..8) == Some(&written[2..9])
 }
 
+/// 速度档（0 最慢）→ 周期（毫秒）：每一档取 [`speed_of`] 换算回同一档的代表值。
+const PERIOD_OF_SPEED: [u16; 5] = [8000, 6000, 4000, 2500, 1500];
+
+/// 读回的灯效（0x87 回包）→ 灯效；自定义灯色和不认识的模式返回 None。和 [`light_payload`] 互逆：
+/// 周期、强度按档位取代表值，Keydous 的「纯白」换回纯白。
+fn parse_light(f: &Family, r: &[u8]) -> Option<Effect> {
+    let l = &f.light;
+    if r.first() != Some(&f.cmd.get_light) || r.len() < 8 {
+        return None;
+    }
+    let (mode, speed_byte, bright) = (r[1], r[2], r[3]);
+    let rgb = [r[5], r[6], r[7]];
+    let rgb = if rgb == l.white { [0xFF; 3] } else { rgb };
+    let speed = l.max_speed.saturating_sub(speed_byte).min(4);
+    let period_ms = PERIOD_OF_SPEED[speed as usize];
+    let intensity = (u16::from(bright.min(l.max_brightness)) * 100 / u16::from(l.max_brightness.max(1))) as u8;
+    match mode {
+        m if m == l.off => Some(Effect::Off),
+        m if m == l.static_ => Some(Effect::Static { rgb }),
+        m if m == l.breathe => Some(Effect::Breathe { rgb, period_ms, intensity }),
+        m if m == l.neon => Some(Effect::Cycle { period_ms, intensity }),
+        _ => None,
+    }
+}
+
 fn parse_device_id(f: &Family, r: &[u8]) -> Option<u32> {
     (r.len() >= 5 && reply_matches(f, f.cmd.info, r)).then(|| u32::from_le_bytes([r[1], r[2], r[3], r[4]]))
 }
@@ -919,6 +950,31 @@ mod tests {
         // 循环用霓虹模式（3）；纯白换成 FA FF FA
         assert_eq!(light_payload(F, &Effect::Cycle { period_ms: 10000, intensity: 0 })[2], 3);
         assert_eq!(&light_payload(F, &Effect::Static { rgb: [0xFF; 3] })[6..9], &[0xFA, 0xFF, 0xFA]);
+    }
+
+    #[test]
+    fn current_effect_is_read_back_from_the_light_reply() {
+        // 写进去的灯效，读回（87 + 同样的参数）能还原成同一个灯效；周期、强度按档位取代表值
+        for e in [
+            Effect::Off,
+            Effect::Static { rgb: [0xFF, 0, 0] },
+            Effect::Static { rgb: [0xFF; 3] }, // 纯白写成 FA FF FA，读回还是纯白
+            Effect::Breathe { rgb: [0, 0x80, 0xFF], period_ms: 4000, intensity: 100 },
+            Effect::Cycle { period_ms: 8000, intensity: 50 },
+        ] {
+            let w = light_payload(F, &e);
+            let mut r = vec![0x87];
+            r.extend_from_slice(&w[2..9]);
+            assert_eq!(parse_light(F, &reply(&r)), Some(e));
+        }
+        // 2026-12-02 实测的读回：常亮 E0605F
+        assert_eq!(
+            parse_light(F, &reply(&[0x87, 0x01, 0x04, 0x04, 0x07, 0xE0, 0x60, 0x5F])),
+            Some(Effect::Static { rgb: [0xE0, 0x60, 0x5F] })
+        );
+        // 自定义灯色（模式 13）不算这几种灯效；回包不是灯效也不算
+        assert_eq!(parse_light(F, &reply(&[0x87, 0x0D, 0x04, 0x02, 0x00, 0x00, 0xC8, 0xC8])), None);
+        assert_eq!(parse_light(F, &reply(&[0x84, 0x01, 0x04, 0x04, 0x07, 0xE0, 0x60, 0x5F])), None);
     }
 
     #[test]
