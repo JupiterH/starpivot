@@ -145,6 +145,7 @@ function startLightEdit(d) {
   if (lightEditHooks) lightEditHooks.enter(); else render();
 }
 function endLightEdit() {
+  S.lightEdit?.dispose?.();
   S.lightEdit = null;
   S.editing = null;
   setPainter(null);
@@ -371,7 +372,7 @@ function render() {
   // 详情页的设备不在了（断开超过保留时间），回到主界面
   if (S.view === "device" && !selected()) Object.assign(S, { view: "home", editing: null });
   // 灯光编辑只属于那一台设备的设备页：离开了（设备断开等）就丢掉
-  if (S.lightEdit && (S.view !== "device" || S.lightEdit.key !== S.selKey)) Object.assign(S, { lightEdit: null, editing: null });
+  if (S.lightEdit && (S.view !== "device" || S.lightEdit.key !== S.selKey)) { S.lightEdit.dispose?.(); Object.assign(S, { lightEdit: null, editing: null }); }
   document.body.dataset.layout = LAYOUT;
   document.body.dataset.view = S.view;
   const page = `${S.view}:${S.view === "device" ? S.selKey : ""}`;

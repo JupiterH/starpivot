@@ -119,6 +119,7 @@ export function lightEditor(d, E, io, ui) {
       E.draft = openDraft(L);
       toast(note);
       E.busy = false;
+      draw();
       ui.close();
     } catch (e) {
       E.busy = false;
@@ -359,7 +360,9 @@ export function lightEditor(d, E, io, ui) {
     try {
       await liveChain;
       const want = { ...pic() };
-      const colors = keys.filter((k) => !k.knob).map((k) => ({ code: k.code, rgb: want[k.code] ? hexRgb(want[k.code]) : [0, 0, 0] }));
+      // 整套照搬，旋钮的灯也算：有键盘矩阵就写矩阵里的每个位置（后端碰到不认识的键会整批不写），没有（演示设备）按键位图
+      const codes = L.matrix?.length ? [...new Set(L.matrix.filter(Boolean))] : keys.map((k) => k.code);
+      const colors = codes.map((code) => ({ code, rgb: want[code] ? hexRgb(want[code]) : [0, 0, 0] }));
       const before = clone(E.applied);
       await io.run([{ kind: "custom", slot, brightness: E.draft.cur.customBright }, { kind: "keys", slot, colors }]);
       if (!io.demo) {
@@ -489,7 +492,18 @@ export function lightEditor(d, E, io, ui) {
 
   // 打开时：读一次方案和套名；键盘正用自定义灯色的话，读一次当前这一套（和草稿比，冲突时提示）
   Promise.all([io.schemes(), slotted ? io.slotNames() : []]).then(([s, n]) => { E.schemes = s; E.names = n; draw(); }).catch(() => {});
-  if (E.draft.cur.effect === "custom" && L.live && !E.readOnOpen) { E.readOnOpen = true; loadSlot(E.draft.cur.slot, true); }
+  if (E.draft.cur.effect === "custom" && L.live && !E.readOnOpen) { E.readOnOpen = true; E.readAt = Date.now(); loadSlot(E.draft.cur.slot, true); }
+  // 编辑中切回星枢窗口：键盘可能刚被别的软件改过，重读键盘正在用的这一套（草稿也改过这一套时让用户选，不直接覆盖）
+  E.dispose?.();
+  const onFocus = () => {
+    const a = E.applied, c = E.draft.cur;
+    if (!L.live || E.busy || E.loading || E.conflict || a.effect !== "custom" || c.effect !== "custom" || a.slot !== c.slot) return;
+    if (Date.now() - (E.readAt ?? 0) < 3000) return;
+    E.readAt = Date.now();
+    loadSlot(c.slot, true);
+  };
+  addEventListener("focus", onFocus);
+  E.dispose = () => removeEventListener("focus", onFocus);
   show(E.draft.cur);
   draw();
   return root;
