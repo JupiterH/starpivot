@@ -61,10 +61,37 @@ function createViewer() {
     keycaps: null, paintEl: null,
   };
   setupPainting(v);
+  renderer.domElement.addEventListener("webglcontextlost", () => contextLost(v));
   controls.addEventListener("change", () => { v.dirty = true; kick(); });
   controls.addEventListener("start", () => { v.interacting = true; kick(); });
   controls.addEventListener("end", () => { v.interacting = false; });
   return v;
+}
+
+/**
+ * WebGL 上下文丢了（显卡驱动重置、GPU 进程重启、睡眠唤醒）：画布还在但成了空白，页面上只剩底座和光晕。
+ * 不等浏览器恢复：恢复后 three.js 不会重画环境贴图，模型发黑；有时也根本不恢复。
+ * 直接扔掉这个渲染器，先露出 2D 图，过一会儿用新的渲染器把同一台设备重新显示出来；新的也建不起来就一直用 2D 图。
+ */
+function contextLost(v) {
+  if (V !== v) return;
+  V = null;
+  const last = v.mounted;
+  last?.container.classList.remove("ready", "instant");
+  v.resize?.disconnect();
+  v.controls.disconnect();
+  v.paintEl?.removeEventListener("pointerdown", v.onPaintDown, true);
+  v.paintEl?.removeEventListener("pointermove", v.onPaintHover);
+  v.renderer.domElement.remove();
+  v.renderer.dispose();
+  console.warn("3D 画面的 WebGL 上下文丢了，换一个新的渲染器");
+  if (!last) return;
+  setTimeout(() => {
+    // 这期间换了页面的话，新页面自己会挂上 3D
+    if (V || !last.container.isConnected) return;
+    mount(last.container, v.d, last.modelUrl, { autoRotate: v.autoRotate }).then(() => last.container.classList.add("ready"))
+      .catch((e) => console.warn("3D 没能恢复，继续显示图片：", e));
+  }, 500);
 }
 
 /** 模型下面一块柔和的圆形影子（贴图，不开实时阴影，省 GPU）。 */
@@ -837,6 +864,11 @@ export function invalidate() {
  * 返回 Promise，模型加载失败时 reject，调用方保留 2D 图片。
  */
 export async function mount(container, d, modelUrl, { autoRotate = false } = {}) {
+  // 页面已经重画过、这是旧页面的设备图：什么都不做，不能把唯一的画布从新页面挪走。
+  // 启动时第一次加载 three.js 要一会儿，这期间设备陆续到达、页面会重画好几次，每次都排了一个 mount；
+  // three.js 加载完后这些 mount 的执行顺序不一定，旧页面的排在后面就会把画布挪进已经扔掉的页面，
+  // 新页面的设备图却已标成就绪（2D 图隐藏），主设备区域就成了一片空白。
+  if (!container.isConnected) return;
   V ??= createViewer();
   const v = V;
   v.autoRotate = autoRotate;
@@ -845,7 +877,7 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
   const seq = (v.seq = (v.seq ?? 0) + 1);
   if (v.model !== id) {
     const built = modelUrl ? await customModel(modelUrl) : builtinModel(d.type, d);
-    if (seq !== v.seq) { dispose(built.group); return; }
+    if (seq !== v.seq || !container.isConnected) { dispose(built.group); return; }
     if (v.root) { v.scene.remove(v.root); dispose(v.root); }
     v.root = built.group;
     v.glowMats = built.glow;
@@ -871,5 +903,6 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
   v.resize = new ResizeObserver(() => relayout(v));
   v.resize.observe(v.layer);
   v.resize.observe(container);
+  v.mounted = { container, modelUrl };
   relayout(v);
 }
