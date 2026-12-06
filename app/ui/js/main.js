@@ -349,12 +349,17 @@ function transition(patch, hero = null) {
   const html = document.documentElement;
   if (hero) { hero.style.viewTransitionName = "dev-hero"; html.classList.add("vt-open"); }
   transitioning = true;
-  const t = document.startViewTransition(() => go(patch));
+  // 过渡本身就是入场动画：新页面不再播自己的入场动画（不能靠 vt-open 去掉，类名一拿掉动画会从头再播一遍）
+  const t = document.startViewTransition(() => { quietEntrance = true; try { go(patch); } finally { quietEntrance = false; } });
   t.finished.finally(() => { html.classList.remove("vt-open"); transitioning = false; flushPending(); });
 }
 
 /** 详情卡片的开关由布局登记（只改那一页的属性，不重画）；Esc 收起时用。 */
 let panelToggle = null;
+/** 上次画的是哪一页（视图 + 设备）：同一页重画时不播入场动画。 */
+let lastPage = null;
+/** 这次重画是 View Transition 里的新页面：不播入场动画。 */
+let quietEntrance = false;
 
 function render() {
   // 涂色画笔由灯光页的单键编辑器登记；重画前先清掉，离开灯光页后 3D 模型上就不能涂了
@@ -364,6 +369,11 @@ function render() {
   if (S.view === "device" && !selected()) Object.assign(S, { view: "home", editing: null });
   document.body.dataset.layout = LAYOUT;
   document.body.dataset.view = S.view;
+  const page = `${S.view}:${S.view === "device" ? S.selKey : ""}`;
+  document.body.toggleAttribute("data-still", page === lastPage || quietEntrance);
+  lastPage = page;
+  // 上下浮动（bob，3.2 秒一圈）按页面时间对齐相位：重画后新挂上的元素接着浮，不会跳回起点
+  document.body.style.setProperty("--bob-at", `${-(performance.now() % 3200).toFixed(0)}ms`);
   const ctx = {
     view: S.view, devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,

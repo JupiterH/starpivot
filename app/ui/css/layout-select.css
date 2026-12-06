@@ -28,13 +28,13 @@
 .sel-name p { margin: 0; color: var(--muted); font-weight: 600; }
 /* 3D 画布铺满整个页面（.sel 带 data-3d-layer，见 base.css 的 .dev-3d-canvas），在设备图上面（z-index: 1，排在后面）；
    顶栏、名字、箭头、电量卡、设置面板、设备列表都压在它上面（z-index: 2）。
-   画布跟设备图一样有滑入和上下浮动的动画（每次重画页面画布都会重新挂上，动画从头开始） */
-.sel > .dev-3d-canvas { z-index: 1; animation: sel-in .4s cubic-bezier(.2, .8, .2, 1), bob 3.2s ease-in-out infinite; }
+   画布跟设备图一样有滑入和上下浮动的动画（每次重画页面画布都会重新挂上；浮动按 --bob-at 接着上次的相位，不从头开始） */
+.sel > .dev-3d-canvas { z-index: 1; animation: sel-in .4s cubic-bezier(.2, .8, .2, 1), bob 3.2s ease-in-out var(--bob-at, 0s) infinite; }
 /* 设备图、底座、把手所在的一层（铺满展示区）：展开详情卡片时整体往左收、需要时缩小，3D 模型读它的 translate / scale 跟着走 */
 .sel-shift { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; pointer-events: none;
   transition: translate var(--detail-dur) var(--detail-ease), scale var(--detail-dur) var(--detail-ease); }
 .sel-shift > * { pointer-events: auto; }
-.sel-figure { position: relative; z-index: 1; width: var(--fig-w); aspect-ratio: 4 / 3; margin: 70px 0 40px; animation: bob 3.2s ease-in-out infinite; }
+.sel-figure { position: relative; z-index: 1; width: var(--fig-w); aspect-ratio: 4 / 3; margin: 70px 0 40px; animation: bob 3.2s ease-in-out var(--bob-at, 0s) infinite; }
 .sel-figure:has([data-type=keyboard]) { aspect-ratio: 8 / 3; }
 .sel-figure .dev-img { width: 100%; height: 100%; }
 .sel-figure[role=button] { cursor: pointer; outline: none; }
@@ -118,7 +118,10 @@
 .vt-open .sel-figure { view-transition-name: dev-hero; }
 .vt-open .dev-3d-canvas { visibility: hidden; }
 .vt-open .dev-3d > :is(img, svg) { opacity: 1 !important; transition: none !important; }
-.vt-open .sel-hero { animation: none; }
+/* 不播入场动画：同一页重画（后台刷新了设备数据）时，或者这一页是由 View Transition 带进来的（过渡本身就是入场动画）；
+   否则名字、底座、卡片会闪一下 */
+[data-still] :is(.sel-hero, .home-card, .page-enter, .st-card) { animation: none; }
+[data-still] .sel > .dev-3d-canvas { animation-name: none, bob; }
 ::view-transition-group(dev-hero) { animation-duration: .48s; animation-timing-function: cubic-bezier(.4, 0, .2, 1); }
 ::view-transition-old(dev-hero), ::view-transition-new(dev-hero) { animation-duration: .48s; height: 100%; object-fit: contain; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .32s; }
