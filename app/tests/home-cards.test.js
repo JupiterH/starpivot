@@ -131,3 +131,35 @@ test("状态行：还没有估算时写「续航收集数据中」，不留空",
   assert.equal(cardStatus(dev({})).text, "续航收集数据中");
   assert.equal(cardStatus(dev({ battery: { pct: 100, full: true } })).text, "已充满");
 });
+
+// 灯光编辑：模型（连同底座）往上收到页头和编辑区之间，放不下就等比缩小
+import { editShift } from "../ui/js/layouts/geometry.js";
+
+/** 变换后的盒子：.sel-shift 以自己的中心缩放，再往下挪 dy。 */
+function moved({ shiftTop, shiftH, boxTop, boxH }, s) {
+  const c = shiftTop + shiftH / 2;
+  const top = c + (boxTop - c) * s.k + s.dy;
+  return { top, bottom: top + boxH * s.k };
+}
+
+test("灯光编辑：模型和底座整个落在页头和编辑区之间，居中", () => {
+  const m = { shiftTop: 100, shiftH: 560, boxTop: 260, boxH: 360 };
+  const s = editShift({ ...m, top: 110, bottom: 400 });
+  const r = moved(m, s);
+  assert.ok(r.top >= 110 - 0.01 && r.bottom <= 400 + 0.01, `落在 ${r.top}–${r.bottom}`);
+  assert.ok(Math.abs((r.top + r.bottom) / 2 - 255) < 0.01, "上下居中");
+  assert.ok(s.k < 1);
+});
+
+test("灯光编辑：地方够就不缩小（也不放大），只往上挪", () => {
+  const m = { shiftTop: 100, shiftH: 560, boxTop: 400, boxH: 120 };
+  const s = editShift({ ...m, top: 110, bottom: 400 });
+  assert.equal(s.k, 1);
+  const r = moved(m, s);
+  assert.ok(Math.abs((r.top + r.bottom) / 2 - 255) < 0.01);
+});
+
+test("灯光编辑：窗口很矮也不会缩成看不见", () => {
+  const s = editShift({ shiftTop: 80, shiftH: 300, boxTop: 120, boxH: 260, top: 90, bottom: 110 });
+  assert.ok(s.k >= 0.25);
+});

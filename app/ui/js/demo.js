@@ -78,7 +78,7 @@ export function demoDevices(host) {
       note: "演示设备：接上真的 NJ98 后，自定义灯色会直接读写键盘",
       lighting: {
         effects: ["off", "static", "breathe", "cycle", "custom"], effect: "custom", color: "#ec9bbd", period: 6000, bright: 80,
-        layout: "nj98", slot: 0,
+        layout: "nj98", slot: 0, customBright: 3,
         pictures: [{ 26: "#ec9bbd", 4: "#ec9bbd", 22: "#ec9bbd", 7: "#ec9bbd", 41: "#df5a5e", 44: "#f2c84b" }, {}, {}, {}, {}],
       },
       buttons: [], demo: true,
@@ -89,7 +89,7 @@ export function demoDevices(host) {
       note: "演示设备：星枢还没有这把键盘的键位数据，按键盘矩阵画成方格，照样能涂色",
       lighting: {
         effects: ["off", "static", "breathe", "cycle", "custom"], effect: "custom", color: "#7fb3ff", period: 6000, bright: 80,
-        layout: "", matrix: demoMatrix(), gridRows: 6, slot: 0,
+        layout: "", matrix: demoMatrix(), gridRows: 6, slot: 0, customBright: 3,
         pictures: [{ 41: "#df5a5e", 26: "#7fb3ff", 4: "#7fb3ff", 22: "#7fb3ff", 7: "#7fb3ff" }, {}, {}, {}, {}],
       },
       buttons: [], demo: true,

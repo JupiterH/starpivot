@@ -41,3 +41,11 @@ export const fileUrl = (path) => (inApp ? T.core.convertFileSrc(path) : path);
 export function onDevices(cb) {
   if (inApp) T.event.listen("devices", (e) => cb(e.payload));
 }
+
+// 灯光方案和键盘各套的名字（存在数据目录的 light-schemes.json）
+export const listSchemes = () => call("list_schemes").then((r) => r ?? []);
+export const createScheme = (name, layout, body) => call("create_scheme", { name, layout, body });
+export const renameScheme = (id, name) => call("rename_scheme", { id, name });
+export const deleteScheme = (id) => call("delete_scheme", { id });
+export const slotNames = (key) => call("slot_names", { key }).then((r) => r ?? []);
+export const setSlotName = (key, slot, name) => call("set_slot_name", { key, slot, name });

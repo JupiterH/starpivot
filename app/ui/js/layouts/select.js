@@ -6,7 +6,7 @@ import { pct, pctText, typeText, isLow, subtitle, cardStatus } from "../model.js
 import { deviceImage, deviceThumb, imageAspect } from "../images.js";
 import { emptyState, tabs } from "./common.js";
 import { GEAR } from "../settings.js";
-import { cardGrid, detailShift } from "./geometry.js";
+import { cardGrid, detailShift, editShift } from "./geometry.js";
 import { getPainter, setPaintingEnabled } from "../paint.js";
 
 const backdrop = () => h("div.sel-bg", { part: "backdrop", "aria-hidden": "true" }, h("i.sel-dots"));
@@ -119,6 +119,7 @@ function detail(root, ctx) {
   const main = h("main.sel-main.sel-detail", {});
   // 展开 / 收起只改这一页的属性（CSS 过渡负责动画），不重画页面；状态记在 main.js 里，重画后保持
   const toggle = (want = main.dataset.panel !== "open") => {
+    if (main.dataset.mode === "edit") return; // 编辑灯光时点模型是涂色，不开关详情卡片
     if (!want && ctx.editing) {
       // 有没保存的编辑时不收起，免得改到一半的东西看不见了
       panel.classList.remove("shake"); void panel.offsetWidth; panel.classList.add("shake");
@@ -145,12 +146,54 @@ function detail(root, ctx) {
 
   // 展开时模型往左收多少、缩多少（geometry.js），写成 CSS 变量给 translate / scale 用
   const fig = main.querySelector(".sel-figure");
-  onResize(main, () => {
+  const shift = main.querySelector(".sel-shift"), pedestal = main.querySelector(".sel-pedestal");
+  const layout = () => {
     const s = detailShift({ pageW: main.clientWidth, padX: PAD_X, arrowW: ARROW_W, panelW: panel.offsetWidth, gap: PANEL_GAP, figureW: fig.offsetWidth });
     main.style.setProperty("--shift-x", `${s.dx.toFixed(1)}px`);
     main.style.setProperty("--shift-k", s.k.toFixed(3));
     main.style.setProperty("--arrow-x", `${s.arrowDx}px`);
+    // 灯光编辑：模型连同底座收到页头和编辑区之间（按布局位置算，不受当前的 translate / scale 影响）
+    const editor = main.querySelector(".light-editor");
+    if (editor) {
+      const box = [fig, pedestal].map((el) => ({ top: pageTop(el), bottom: pageTop(el) + el.offsetHeight }));
+      const e = editShift({
+        shiftTop: pageTop(shift), shiftH: shift.offsetHeight,
+        boxTop: Math.min(...box.map((b) => b.top)), boxH: Math.max(...box.map((b) => b.bottom)) - Math.min(...box.map((b) => b.top)),
+        top: pageTop(main) + 8, bottom: pageTop(editor) - 10,
+      });
+      main.style.setProperty("--edit-y", `${e.dy.toFixed(1)}px`);
+      main.style.setProperty("--edit-k", e.k.toFixed(3));
+    }
+  };
+  onResize(main, layout);
+
+  // 灯光编辑：编辑区从下面滑上来，模型往上收小（同一条缓动曲线）；收起时反过来
+  const mountEditor = () => {
+    main.querySelector(".light-editor")?.remove();
+    const ed = ctx.mountLightEditor(d);
+    main.append(ed);
+    layout();
+    panel.inert = true;
+    setPaintingEnabled(true);
+    return ed;
+  };
+  ctx.registerLightEdit({
+    enter: () => { const ed = mountEditor(); void ed.offsetWidth; main.dataset.mode = "edit"; },
+    exit: () => {
+      main.dataset.mode = "";
+      panel.inert = main.dataset.panel !== "open";
+      setPaintingEnabled(main.dataset.panel === "open");
+    },
   });
+  // 页面因为别的原因重画时正在编辑：直接摆成编辑的样子（不播动画）
+  if (ctx.lightEdit?.key === d.key) { mountEditor(); main.dataset.mode = "edit"; }
+}
+
+/** 元素在页面里的上沿位置（按布局算，不受 transform 影响）。 */
+function pageTop(el) {
+  let y = 0;
+  for (let e = el; e; e = e.offsetParent) y += e.offsetTop;
+  return y;
 }
 
 export function render(root, ctx) {
