@@ -1,7 +1,8 @@
 //! USB 有线外设：没有电池、也没有专用驱动的有线鼠标、键盘、耳机、手柄，也列出来，
 //! 让「我的设备」是完整的。只看系统枚举出来的 HID 信息，**不打开设备、不发任何命令**。
 //!
-//! * 同一台设备的多个 HID 接口按 VID/PID（和序列号）合并成一台；
+//! * 同一台设备的多个 HID 接口按 VID/PID（和序列号）合并成一台；两台同型号又都没有序列号时，
+//!   同一个接口（接口号、用途页、用途都相同）会出现两次，按出现次数拆回几台，见 [`units`]；
 //! * 类型按标准用途判断：通用桌面页的鼠标（0x01/0x02）、键盘（0x01/0x06）、摇杆和手柄（0x01/0x04、0x05）。
 //!   键盘常带一个鼠标集合（鼠标键），游戏鼠标也常带键盘集合（宏），两样都有时看编号最小的接口；
 //! * 只有媒体键（0x0C/0x01）的设备多半是耳机或声卡：名字像耳机就当耳机，否则当「外设」；
@@ -39,11 +40,16 @@ impl Driver for Usb {
                 g.manufacturer = info.manufacturer_string().unwrap_or("").trim().to_string();
             }
         }
-        groups.into_iter().filter_map(|((vid, pid, serial), g)| describe(vid, pid, &serial, &g)).collect()
+        groups
+            .into_iter()
+            .flat_map(|((vid, pid, serial), g)| {
+                (0..units(&g.collections)).filter_map(move |n| describe(vid, pid, &serial, n, &g))
+            })
+            .collect()
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Collection {
     interface: i32,
     page: u16,
@@ -81,14 +87,21 @@ fn classify(collections: &[Collection], product: &str) -> Option<Kind> {
     None
 }
 
-fn describe(vid: u16, pid: u16, serial: &str, g: &Group) -> Option<DeviceInfo> {
+/// 这一组里有几台设备：同一个接口出现了几次。一台设备的每个接口只出现一次，
+/// 两台同型号、都没有序列号的设备合在一组时，每个接口各出现两次。
+fn units(collections: &[Collection]) -> usize {
+    collections.iter().map(|c| collections.iter().filter(|o| *o == c).count()).max().unwrap_or(1)
+}
+
+/// `n` 是同一组里的第几台（从 0 起）。第一台的 key 和以前一样，改过的名字、图片不丢。
+fn describe(vid: u16, pid: u16, serial: &str, n: usize, g: &Group) -> Option<DeviceInfo> {
     let lower = g.product.to_lowercase();
     if RECEIVER_WORDS.iter().any(|w| lower.contains(w)) {
         return None;
     }
     let kind = classify(&g.collections, &g.product)?;
     let name = if g.product.is_empty() { format!("USB {}（{vid:04X}:{pid:04X}）", kind.label()) } else { g.product.clone() };
-    let id = format!("{vid:04x}:{pid:04x}:{serial}");
+    let id = if n == 0 { format!("{vid:04x}:{pid:04x}:{serial}") } else { format!("{vid:04x}:{pid:04x}:{serial}#{}", n + 1) };
     let mut d = DeviceInfo::basic("usb", format!("usb:{}", short_hash(&id)), name, kind);
     d.model = format!("usb:{vid:04x}:{pid:04x}");
     d.brand = brand(&g.product, &g.manufacturer);
@@ -139,39 +152,52 @@ mod tests {
     fn devices_seen_on_the_windows_pc() {
         // 2026-12-02 这台电脑上实际枚举到的接口
         let hyperx = group("HyperX Cloud Alpha S", "HP, Inc", vec![c(5, 0x0C, 0x01), c(5, 0xFF13, 0x01)]);
-        let d = describe(0x03F0, 0x0C91, "SN", &hyperx).unwrap();
+        let d = describe(0x03F0, 0x0C91, "SN", 0, &hyperx).unwrap();
         assert_eq!((d.kind, d.brand.as_str(), d.conn.as_str()), (Kind::Headset, "HyperX", "USB 有线"));
         assert!(d.battery.is_none());
 
         // NJ98 有线：键盘接口在 0 号，1 号接口还有鼠标集合 → 键盘
         let nj98 =
             group("Keydous NJ98", "ROYUAN", vec![c(1, 0x01, 0x02), c(0, 0x01, 0x06), c(1, 0x0C, 0x01), c(2, 0xFFFF, 0x02)]);
-        assert_eq!(describe(0x3151, 0x4015, "", &nj98).unwrap().kind, Kind::Keyboard);
+        assert_eq!(describe(0x3151, 0x4015, "", 0, &nj98).unwrap().kind, Kind::Keyboard);
 
         // 接收器、灯光控制器都跳过
         let rx = group("USB Receiver", "Logitech", vec![c(0, 0x01, 0x06), c(1, 0x01, 0x02)]);
-        assert!(describe(0x046D, 0xC539, "", &rx).is_none());
+        assert!(describe(0x046D, 0xC539, "", 0, &rx).is_none());
         let dongle = group("2.4G Wireless Keyboard", "ROYUAN", vec![c(0, 0x01, 0x06)]);
-        assert!(describe(0x3151, 0x4011, "", &dongle).is_none());
+        assert!(describe(0x3151, 0x4011, "", 0, &dongle).is_none());
         let aura = group("AURA LED Controller", "AsusTek Computer Inc.", vec![c(2, 0xFF72, 0xA1)]);
-        assert!(describe(0x0B05, 0x19AF, "SN", &aura).is_none());
+        assert!(describe(0x0B05, 0x19AF, "SN", 0, &aura).is_none());
     }
 
     #[test]
     fn gaming_mouse_with_macro_keyboard_is_a_mouse() {
         let g = group("G502 HERO", "Logitech", vec![c(1, 0x01, 0x06), c(0, 0x01, 0x02)]);
-        let d = describe(0x046D, 0xC08B, "", &g).unwrap();
+        let d = describe(0x046D, 0xC08B, "", 0, &g).unwrap();
         assert_eq!((d.kind, d.brand.as_str()), (Kind::Mouse, "Logitech"));
+    }
+
+    #[test]
+    fn two_identical_mice_without_serial_are_two_devices() {
+        // 两只同款有线鼠标都没有序列号：同一组里每个接口出现两次，拆回两台，key 不同
+        let one = vec![c(0, 0x01, 0x02), c(1, 0x01, 0x06), c(1, 0x0C, 0x01)];
+        let two: Vec<Collection> = one.iter().chain(one.iter()).copied().collect();
+        assert_eq!((units(&one), units(&two)), (1, 2));
+        let g = group("Basic Optical Mouse", "Generic", two);
+        let (a, b) = (describe(0x1234, 0x5678, "", 0, &g).unwrap(), describe(0x1234, 0x5678, "", 1, &g).unwrap());
+        assert_ne!(a.key, b.key);
+        // 第一台的 key 和只有一台时一样
+        assert_eq!(a.key, describe(0x1234, 0x5678, "", 0, &group("Basic Optical Mouse", "Generic", one)).unwrap().key);
     }
 
     #[test]
     fn consumer_only_devices_and_names() {
         // 只有媒体键、名字不像耳机：当「外设」
         let dac = group("USB Audio DAC", "Generic", vec![c(3, 0x0C, 0x01)]);
-        let d = describe(0x1234, 0x5678, "", &dac).unwrap();
+        let d = describe(0x1234, 0x5678, "", 0, &dac).unwrap();
         assert_eq!((d.kind, d.brand.as_str()), (Kind::Other, ""));
         // 没有产品名：用类型和 ID 拼一个
         let pad = group("", "", vec![c(0, 0x01, 0x05)]);
-        assert_eq!(describe(0x2DC8, 0x3106, "", &pad).unwrap().name, "USB 手柄（2DC8:3106）");
+        assert_eq!(describe(0x2DC8, 0x3106, "", 0, &pad).unwrap().name, "USB 手柄（2DC8:3106）");
     }
 }

@@ -1,5 +1,6 @@
 //! 容源（Rongyuan）方案键盘：认型号、读电量，读写回报率、整体灯效和自定义单键灯色。
 //! 有线和 2.4G 接收器两种连接都支持；同一把键盘不管怎么连，都是同一张卡片（key 按设备 ID 定）。
+//! 同一轮读到两把同型号键盘时，第二把的 key 加上连接位置的短哈希，各自一张卡片、各自的灯色备份（见 [`key_for`]）。
 //!
 //! 分三块：
 //! * `family.rs`：芯片方案（命令号、报文布局、时序），目前只有 yc500，协议细节写在那里；
@@ -47,6 +48,9 @@ pub struct Rongyuan {
     /// (设备 key, 第几套) -> 最近一次读到或写入的整张颜色图。大批量改色时拿它当底，
     /// 不用先经无线读一遍（读一整张要 18 次往返，会和按键抢通道）
     pictures: HashMap<(String, u8), Vec<u8>>,
+    /// 连接位置（序列号，没有就用 HID 路径）-> 上次给它的 key。同型号的两把键盘一直各用各的 key，
+    /// 不会因为其中一把拔掉，另一把就换到它的卡片上
+    places: HashMap<String, String>,
 }
 
 impl Driver for Rongyuan {
@@ -92,11 +96,13 @@ impl Driver for Rongyuan {
                         self.owners.insert(info.path().to_owned(), id);
                         self.claims.push(ids);
                     }
-                    let key = device_key(id);
-                    // 有线和接收器同时读到同一把：用有线那份
-                    if !out.iter().any(|d| d.key == key) {
-                        out.push(self.describe(&conn, m, ids, key, info.path()));
-                    }
+                    // 接收器在键盘插着线时报「不在线」（2026-12-02 / 03 实测），所以同一轮有线和接收器都读到这个 ID，
+                    // 是两把同型号键盘，不是同一把：都显示
+                    let place = place_of(info.serial_number(), info.path());
+                    let taken: Vec<&str> = out.iter().map(|d| d.key.as_str()).collect();
+                    let key = key_for(id, &place, self.places.get(&place).map(String::as_str), &taken);
+                    self.places.insert(place, key.clone());
+                    out.push(self.describe(&conn, m, ids, key, info.path()));
                     break;
                 }
             }
@@ -264,6 +270,11 @@ impl Rongyuan {
                 location: 0,
                 effects: effects.iter().enumerate().map(|(i, id)| ZoneEffect { index: i as u8, id: *id }).collect(),
             }];
+        }
+        // 这个 key 换了连接（有线和 2.4G 之间切换，或者换成了另一把同型号的）：缓存的颜色图可能不是这把的，扔掉，
+        // 下次大批量改色时重新读
+        if self.paths.get(&key).is_some_and(|(p, _, _)| p.as_c_str() != path) {
+            self.pictures.retain(|(k, _), _| *k != key);
         }
         self.paths.insert(key, (path.to_owned(), conn.link, m));
         d
@@ -668,6 +679,34 @@ fn device_key(id: u32) -> String {
     format!("rongyuan:{id}")
 }
 
+/// 一个连接的位置：有序列号用序列号，没有就用 HID 路径（插在同一个口上不变）。
+fn place_of(serial: Option<&str>, path: &CStr) -> String {
+    match serial.filter(|s| !s.is_empty()) {
+        Some(s) => format!("sn:{s}"),
+        None => format!("path:{}", path.to_string_lossy()),
+    }
+}
+
+/// 给这一轮读到的键盘选 key。`last` 是这个位置上次用的 key，`taken` 是这一轮已经给出去的。
+/// * 上次用过、这一轮还没被占：接着用，两把同型号的不会互换卡片；
+/// * 否则用 `rongyuan:{id}`：只有一把时永远是它，改过的名字、图片和灯色备份都不丢；
+/// * 被占了（同一轮第二把）：`rongyuan:{id}#{位置的短哈希}`。
+fn key_for(id: u32, place: &str, last: Option<&str>, taken: &[&str]) -> String {
+    if let Some(last) = last.filter(|k| !taken.contains(k)) {
+        return last.to_string();
+    }
+    let base = device_key(id);
+    if !taken.contains(&base.as_str()) {
+        return base;
+    }
+    let mut key = format!("{base}#{}", crate::model::short_hash(place));
+    // 极少见：哈希也撞了
+    while taken.contains(&key.as_str()) {
+        key.push('+');
+    }
+    key
+}
+
 /// 把命令和参数放进 65 字节的报告（报告 ID 0），校验放在第 `checksum_at` 字节（不含报告 ID）。
 fn frame(payload: &[u8], checksum_at: usize) -> [u8; 65] {
     debug_assert!(payload.len() <= checksum_at && checksum_at < 64);
@@ -821,6 +860,23 @@ mod tests {
         // 取回复：全 0、不带校验
         assert_eq!(&fetch(F)[..9], &[0x00, 0xFC, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(device_key(1021), "rongyuan:1021");
+    }
+
+    #[test]
+    fn two_keyboards_of_one_model_get_their_own_keys() {
+        let (w, d) = (place_of(None, c"\\\\?\\hid#vid_3151&pid_4015"), place_of(Some(""), c"\\\\?\\hid#vid_3151&pid_4011"));
+        assert_ne!(w, d);
+        assert_eq!(place_of(Some("ABC"), c"x"), "sn:ABC");
+        // 只有一把：不管从哪个口来，都是 rongyuan:1021
+        assert_eq!(key_for(1021, &w, None, &[]), "rongyuan:1021");
+        assert_eq!(key_for(1021, &d, Some("rongyuan:1021"), &[]), "rongyuan:1021");
+        // 同一轮两把：第二把加位置的短哈希
+        let second = key_for(1021, &d, Some("rongyuan:1021"), &["rongyuan:1021"]);
+        assert!(second.starts_with("rongyuan:1021#") && second.len() == "rongyuan:1021#".len() + 8);
+        // 第一把拔掉以后，第二把还用自己的 key，不换到第一把的卡片上
+        assert_eq!(key_for(1021, &d, Some(&second), &[]), second);
+        // 第一把插回来，接着用 rongyuan:1021
+        assert_eq!(key_for(1021, &w, Some("rongyuan:1021"), &[&second]), "rongyuan:1021");
     }
 
     #[test]
