@@ -120,7 +120,11 @@ input, select { font: inherit; color: inherit; }
 .dev-img img, .dev-img svg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .dev-img img { filter: drop-shadow(0 0 16px var(--glow)) drop-shadow(0 12px 14px color-mix(in srgb, var(--ink) 20%, transparent)); transition: filter .3s; }
 .dev-img.fallback svg { fill: var(--panel); stroke: var(--ink); stroke-width: 2.5; stroke-linejoin: round; filter: drop-shadow(0 0 12px var(--glow)); }
-/* 缩略图（设备列表里的小图）一律不带灯光光晕：线稿和图片看起来一样，开没开灯都一致；灯光只在主设备图上显示 */
+/* 3D 快照（device3d.js 离屏画的）：自带灯光和贴地的影子，不再加光晕和投影，和 3D 模型一模一样，切换时看不出来 */
+.dev-img.snap img { filter: none !important; animation: none !important; }
+.dev-img.snap-in img { animation: snap-in .25s ease-out both !important; }
+@keyframes snap-in { from { opacity: 0; } }
+/* 缩略图（主页设备卡片上的小图）一律不带灯光光晕：线稿和图片看起来一样，开没开灯都一致；灯光只在主设备图上显示 */
 [data-part=device-item] .dev-img :is(img, svg) { filter: none !important; animation: none !important; }
 .dev-img[data-state~=breathe] img { animation: glow-breathe var(--glow-period) ease-in-out infinite; }
 .dev-img[data-state~=cycle] img { animation: glow-cycle var(--glow-period) linear infinite; }

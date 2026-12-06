@@ -5,7 +5,9 @@
 // 画笔：{ begin(), paintKey(code), end() }。begin 开始一笔，paintKey 涂一个键（键码同键位数据），
 // end 结束这一笔并把改到的键交出去写进设备。
 
-let painter = null;
+// 设备页的详情卡片收起时，灯光页虽然还在（只是藏着），也不能在 3D 模型上涂：这时点模型是展开卡片
+let painter = null, enabled = true;
 
 export const setPainter = (p) => { painter = p; };
-export const getPainter = () => painter;
+export const getPainter = () => (enabled ? painter : null);
+export const setPaintingEnabled = (on) => { enabled = on; };
