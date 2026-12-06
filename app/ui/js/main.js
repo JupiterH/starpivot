@@ -151,15 +151,15 @@ const actions = {
       keyChain.set(d.key, next);
     });
   },
-  /** 编辑器要显示的这一套还没读过：从键盘读（键盘正在用这一套时）。 */
-  loadKeys() {
-    const d = selected();
+  /** 编辑器要显示的这一套还没读过：从键盘读（键盘正在用这一套时）。quiet：读失败只记日志不弹提示（主页上预读时）。 */
+  loadKeys(d = selected(), { quiet = false } = {}) {
     if (!d?.lighting?.live || switching.has(d.key)) return;
     // 读失败了 10 秒内不再试，免得每次重画都弹一次错
     const tag = `${d.key}#${d.lighting.slot}`;
     if (Date.now() - (lastKeyTry.get(tag) ?? 0) < 10000) return;
     lastKeyTry.set(tag, Date.now());
-    debounce("loadkeys:" + d.key, 50, () => loadKeyColors(d, d.lighting.slot).catch((e) => toast(`读键盘灯色失败：${e}`, true)));
+    debounce("loadkeys:" + d.key, 50, () => loadKeyColors(d, d.lighting.slot)
+      .catch((e) => (quiet ? console.warn("读键盘灯色失败：", e) : toast(`读键盘灯色失败：${e}`, true))));
   },
   /** 用星枢第一次改动前的备份，把当前这一套恢复成原来的颜色。 */
   restoreKeys() {
@@ -392,9 +392,11 @@ function render() {
     root.replaceChildren(Object.assign(document.createElement("pre"), { className: "render-error", textContent: `界面出错：${e?.stack ?? e}` }));
   }
   if (scroll) { const p = root.querySelector("[data-part=panel]"); if (p) p.scrollTop = scroll; }
-  // 详情页的键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色
-  const sd = selected();
-  if (S.view === "device" && sd?.lighting?.effect === "custom" && sd.lighting.live && !sd.lighting.loaded?.has(sd.lighting.slot)) actions.loadKeys();
+  // 键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色。
+  // 主页上也读：卡片上的 3D 快照要画出键盘上的颜色，点进设备页时快照和 3D 模型才对得上
+  const unread = (d) => d?.lighting?.effect === "custom" && d.lighting.live && !d.lighting.loaded?.has(d.lighting.slot);
+  if (S.view === "device") { if (unread(selected())) actions.loadKeys(); }
+  else if (S.view === "home") S.devices.filter(unread).forEach((d) => actions.loadKeys(d, { quiet: true }));
 }
 
 /** 设置页要的数据和回调。 */

@@ -1,6 +1,7 @@
 /* 布局「展台」（id: select）的结构样式：主页（body[data-view=home]）和设备页（body[data-view=device]） */
 /* 有自绘标题栏（Windows、macOS）时顶部让出 --titlebar-h，背景（.sel-bg）照样铺到窗口最上面 */
-.sel { position: relative; height: 100vh; display: grid; grid-template-rows: auto 1fr; padding-top: var(--titlebar-h); overflow: clip;
+/* 列用 minmax(0, 1fr)：里面的卡片网格是按像素排的，不能让它的最小内容宽度把整页撑住（窗口缩小时网格要跟着缩，才能重新排） */
+.sel { position: relative; height: 100vh; display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); padding-top: var(--titlebar-h); overflow: clip;
   /* 设备页展开 / 收起详情卡片：模型（3D 跟着 CSS 走）、底座、箭头、卡片都用这一条曲线和时长 */
   --detail-dur: .48s; --detail-ease: cubic-bezier(.4, 0, .2, 1); }
 .sel-bg { position: absolute; inset: 0; background: var(--paper); overflow: hidden; }
@@ -87,7 +88,7 @@
 .sel-tabs button { border: 1.5px solid transparent; background: none; color: var(--muted); font-weight: 900; padding: 5px 14px; border-radius: var(--radius); }
 .sel-tabs button[data-state~=selected] { background: var(--ink); color: var(--panel); }
 /* 主页：设备卡片网格。列数、行数、卡片大小由 select.js 按区域宽高算好（geometry.js 的 cardGrid），写在 --cols 等变量上 */
-.home-grid { position: relative; z-index: 2; min-height: 0; margin: 14px 28px 26px; display: grid; gap: 16px; place-content: center;
+.home-grid { position: relative; z-index: 2; min-height: 0; min-width: 0; margin: 14px 28px 26px; display: grid; gap: 16px; place-content: center;
   grid-template-columns: repeat(var(--cols, 3), var(--card-w, 260px)); grid-template-rows: repeat(var(--rows, 1), var(--card-h, 300px)); }
 .home-card { display: grid; grid-template-rows: 1fr auto; gap: 8px; min-width: 0; min-height: 0; padding: 14px; text-align: left; color: inherit;
   background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); animation: fade-up .3s cubic-bezier(.2, .8, .2, 1) both;
