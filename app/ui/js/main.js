@@ -6,17 +6,17 @@ import * as W from "./widgets.js";
 import { fromBackend, effectOf, pictureOf } from "./model.js";
 import { setPainter } from "./paint.js";
 import { demoDevices, demoHistory } from "./demo.js";
-import { loadThemes, applyTheme, palette } from "./themes.js";
+import { loadThemes, applyAppearance, palette } from "./themes.js";
 import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
-import { drawPicker } from "./picker.js";
+import { renderSettings } from "./settings.js";
 import { mountTitlebar } from "./titlebar.js";
 import * as select from "./layouts/select.js";
 
 // 只有「展台」一种布局，不提供切换。body[data-layout=select] 仍然写上，主题 CSS 依赖它；
-// body[data-view] 是 home（主界面）或 device（详情页）。
+// body[data-view] 是 home（主界面）、device（详情页）或 settings（设置页）。
 const LAYOUT = "select";
 
-const S = { view: "home", devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
+const S = { view: "home", backTo: "home", wantsDarkButLight: false, devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
   settings: { low_battery_alert: 20, names: {} }, images: {}, models: {} };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
@@ -299,6 +299,37 @@ async function setAlert(threshold) {
   render();
 }
 
+// ---------- 外观 ----------
+// 系统此刻的状态：深浅色看 prefers-color-scheme（WebView2 和 macOS 都跟系统走），强调色问后端（读 Windows 注册表）
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const system = { dark: darkQuery.matches, accent: null };
+
+/** 按外观设置、系统状态、主题包重新套一遍颜色。 */
+function applyLook() {
+  const t = currentTheme();
+  if (!t) return;
+  const prefs = store.get("appearance");
+  const { scheme } = applyAppearance(t, prefs, system);
+  S.wantsDarkButLight = scheme === "light" && (prefs.mode === "dark" || (prefs.mode === "system" && system.dark));
+}
+
+function setAppearance(patch) {
+  store.set("appearance", { ...store.get("appearance"), ...patch });
+  applyLook();
+  render();
+}
+
+/** 重新读 Windows 强调色，变了就重新上色（启动时、窗口回到前台时各读一次）。 */
+async function syncSystemAccent() {
+  const accent = await api.systemAccent().catch(() => null);
+  if (accent === system.accent) return;
+  system.accent = accent;
+  applyLook();
+  if (S.view === "settings") render();
+}
+darkQuery.addEventListener("change", (e) => { system.dark = e.matches; applyLook(); if (S.view === "settings") render(); });
+window.addEventListener("focus", () => { syncSystemAccent(); });
+
 // ---------- 渲染 ----------
 const selected = () => S.devices.find((d) => d.key === S.selKey) ?? null;
 const currentTheme = () => S.themes.find((t) => t.id === store.get("theme")) ?? S.themes[0];
@@ -319,6 +350,8 @@ function render() {
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
     open: (d) => { go({ view: "device", selKey: d.key, section: "overview", editing: null }); window.scrollTo(0, 0); },
     back: () => go({ view: "home", editing: null }),
+    // 设置页记住是从哪一页进来的，返回时回到那里
+    openSettings: () => go({ view: "settings", backTo: S.view === "settings" ? S.backTo : S.view, editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
   };
@@ -326,7 +359,8 @@ function render() {
   const scroll = root.querySelector("[data-part=panel]")?.scrollTop;
   root.replaceChildren();
   try {
-    select.render(root, ctx);
+    if (S.view === "settings") renderSettings(root, settingsProps());
+    else select.render(root, ctx);
   } catch (e) {
     // 画界面时出错：把原因显示出来，不留一整页空白
     console.error(e);
@@ -336,34 +370,48 @@ function render() {
   // 详情页的键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色
   const sd = selected();
   if (S.view === "device" && sd?.lighting?.effect === "custom" && sd.lighting.live && !sd.lighting.loaded?.has(sd.lighting.slot)) actions.loadKeys();
-  // 外观（主题等全局设置）只在主界面出现
-  drawPicker({
-    visible: S.view === "home", themes: S.themes, theme: currentTheme()?.id, errors: S.themeErrors, deviceProblems: S.deviceProblems,
-    demo: demoOn(), inApp: api.inApp,
-    onTheme: (id) => { store.set("theme", id); applyTheme(currentTheme()); render(); },
-    onDemo: (on) => { store.set("demo", on); refresh(); },
+}
+
+/** 设置页要的数据和回调。 */
+function settingsProps() {
+  const t = currentTheme() ?? {};
+  return {
+    inApp: api.inApp,
+    appearance: store.get("appearance"),
+    themeAccent: t.tokens?.accent ?? "#e98fb4",
+    // 「跟随 Windows 强调色」只在读得到系统强调色时出现
+    systemAccent: system.accent,
+    wantsDarkButLight: S.wantsDarkButLight,
+    onMode: (mode) => setAppearance({ mode }),
+    onAccent: (accent) => setAppearance({ accent }),
     display: store.get("display"), autoRotate: store.get("autoRotate"),
     onDisplay: (mode) => { store.set("display", mode); applyDisplay(); render(); },
     onAutoRotate: (on) => { store.set("autoRotate", on); applyDisplay(); render(); },
-    onOpenDir: () => api.openThemesDir().catch((e) => toast(`打不开主题文件夹：${e}`, true)),
-    alert: S.settings.low_battery_alert, onAlert: setAlert, onCopyDiagnostics: copyDiagnostics,
+    alert: S.settings.low_battery_alert, onAlert: setAlert,
+    deviceProblems: S.deviceProblems, onCopyDiagnostics: copyDiagnostics,
     onOpenDevicesDir: () => api.openDevicesDir().catch((e) => toast(`打不开设备数据文件夹：${e}`, true)),
+    demo: demoOn(), onDemo: (on) => { store.set("demo", on); refresh(); },
+    themes: S.themes, theme: t.id, errors: S.themeErrors,
+    onTheme: (id) => { store.set("theme", id); applyLook(); render(); },
+    onOpenDir: () => api.openThemesDir().catch((e) => toast(`打不开主题文件夹：${e}`, true)),
     onReload: reloadThemes,
-  });
+    onBack: () => go({ view: S.backTo === "device" && selected() ? "device" : "home" }),
+  };
 }
 
 async function reloadThemes() {
   const { themes, errors } = await loadThemes();
   S.themes = themes; S.themeErrors = errors;
-  applyTheme(currentTheme());
+  applyLook();
   render();
-  if (errors.length) toast(`${errors.length} 个主题没能加载，详情见「外观」`, true);
+  if (errors.length) toast(`${errors.length} 个主题包没能加载，详情见「设置 → 主题包」`, true);
 }
 
 window.addEventListener("keydown", (e) => {
   if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
   if (e.key === "Escape") {
     if (S.editing) go({ editing: null });
+    else if (S.view === "settings") settingsProps().onBack();
     else if (S.view === "device") go({ view: "home" });
   }
 });
@@ -373,6 +421,7 @@ window.addEventListener("keydown", (e) => {
   mountTitlebar().catch((e) => console.warn("标题栏加载失败：", e));
   S.host = await api.hostOs();
   S.settings = await api.getSettings().catch(() => S.settings);
+  system.accent = await api.systemAccent().catch(() => null);
   await loadImages();
   await reloadThemes();
   api.onDevices(onBackend);

@@ -31,6 +31,8 @@ export const getSettings = () => call("get_settings").then((r) => r ?? { low_bat
 export const setDeviceName = (key, name) => call("set_device_name", { key, name });
 export const setLowBatteryAlert = (threshold) => call("set_low_battery_alert", { threshold });
 export const hostOs = () => call("host_os").then((r) => r ?? (navigator.platform.includes("Mac") ? "Mac" : "Windows"));
+/** Windows 的强调色（"#rrggbb"）；读不到（macOS、浏览器预览）时是 null。 */
+export const systemAccent = () => call("system_accent").then((r) => r ?? null);
 
 /** 主题包里的本地文件 → 可在页面中加载的地址（asset 协议）。 */
 export const fileUrl = (path) => (inApp ? T.core.convertFileSrc(path) : path);

@@ -2,9 +2,11 @@
   "name": "starpivot-app",
   "private": true,
   "version": "0.1.0",
+  "type": "module",
   "scripts": {
     "tauri": "tauri",
-    "preview": "python3 -m http.server 8778 -d ui"
+    "preview": "python3 -m http.server 8778 -d ui",
+    "test": "node --test tests/"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0"
