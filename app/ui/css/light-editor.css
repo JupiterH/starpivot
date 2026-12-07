@@ -1,0 +1,100 @@
+/* 灯光编辑（lighteditor.js）。编辑区贴在设备页底部，从下面滑上来；模型往上收小（select.js 算 --edit-y / --edit-k）。
+   和详情卡片一样用 --detail-dur / --detail-ease，模型、底座和编辑区走同一条曲线。整块不出滚动条。 */
+.light-editor { position: absolute; z-index: 3; left: 28px; right: 28px; bottom: 16px; height: clamp(250px, 50vh, 390px);
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 16px 12px; overflow: hidden;
+  background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); box-shadow: var(--shadow);
+  translate: 0 calc(100% + 40px); visibility: hidden;
+  transition: translate var(--detail-dur) var(--detail-ease), visibility 0s linear var(--detail-dur); }
+/* 没有键盘图（鼠标、只有灯效的设备）：内容少，编辑区矮一些，模型留得大一点 */
+.light-editor:not(:has(.le-body[data-state~=board])) { height: 218px; }
+.sel-detail[data-mode=edit] .light-editor { translate: 0 0; visibility: visible; transition: translate var(--detail-dur) var(--detail-ease), visibility 0s; }
+.sel-detail[data-mode=edit] .sel-shift { translate: 0 var(--edit-y, 0); scale: var(--edit-k, 1); }
+.sel-detail[data-mode=edit] .sel-panel { translate: calc(100% + 60px) 0; visibility: hidden; transition: translate var(--detail-dur) var(--detail-ease), visibility 0s linear var(--detail-dur); }
+.sel-detail[data-mode=edit] :is(.sel-arrow, .sel-hp, .sel-handle) { opacity: 0; pointer-events: none; }
+.sel-detail[data-mode=edit] .sel-name { right: 4%; }
+.sel-detail[data-mode=edit] .sel-figure { cursor: default; }
+
+.le-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.le-title { font-size: 15px; font-weight: 900; white-space: nowrap; }
+.le-state { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.le-state[data-state~=dirty] { color: var(--ink); font-weight: 700; }
+.le-state[data-state~=dirty]::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
+.le-live { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.le-actions { display: flex; gap: 8px; }
+.le-notice { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 12px; }
+.le-notice > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.le-notice > .btn { flex: none; }
+
+.le-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+.le-body[data-state~=board] { grid-template-columns: minmax(0, 1.4fr) minmax(300px, 1fr); }
+.le-left { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 8px; }
+/* 键盘图按留给它的宽高等比缩放（容器查询单位），矮窗口里不会把编辑区撑出滚动条 */
+.le-kbwrap { container-type: size; min-height: 0; display: grid; place-items: center; }
+.le-kb { width: min(100cqw - 12px, (100cqh - 12px) * var(--kb-ar)); margin: 0; outline-width: 6px; }
+.le-tools { display: grid; gap: 6px; }
+.le-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.le-seg { gap: 4px; }
+.le-seg button, .le-tabs button { padding: 3px 10px; font-size: 12px; }
+.le-side { min-height: 0; display: grid; align-content: start; gap: 8px; }
+/* 没有键盘图时（鼠标、灯效模式）：灯效和颜色左右两栏 */
+.le-body:not([data-state~=board]) .le-side { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; }
+.le-body:not([data-state~=board]) .le-side > .le-tabs { grid-column: 1 / -1; }
+.le-body:not([data-state~=board]) .le-side > .le-colors { grid-column: 2; grid-row: 2 / span 2; }
+.le-body:not([data-state~=board]) .le-side > :is(.le-effects, .le-sliders) { grid-column: 1; }
+.le-tabs { justify-self: start; }
+
+/* 灯效卡片：小样 + 名字 */
+.le-effects { align-self: start; display: grid; grid-template-columns: repeat(auto-fit, minmax(62px, 1fr)); gap: 6px; }
+.le-effect { display: grid; justify-items: center; gap: 4px; padding: 7px 4px 6px; border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--panel);
+  font-size: 12px; font-weight: 700; white-space: nowrap; transition: border-color .15s; }
+.le-effect:hover { border-color: var(--ink); }
+.le-effect[data-state~=selected] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.le-effect-look { display: block; width: 34px; height: 14px; border-radius: 99px; background: var(--c, #ccc); box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); }
+:is(.le-effect[data-effect=off], .le-effect-look[data-effect=off]) .le-effect-look, .le-effect-look[data-effect=off] { background: #2b2d31; }
+:is(.le-effect[data-effect=breathe]) .le-effect-look, .le-effect-look[data-effect=breathe] { animation: le-breathe 2.4s ease-in-out infinite; }
+:is(.le-effect[data-effect=cycle]) .le-effect-look, .le-effect-look[data-effect=cycle] {
+  background: linear-gradient(90deg, #ff3b30, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff3b30) 0 0 / 200% 100%; animation: le-cycle 3s linear infinite; }
+:is(.le-effect[data-effect=custom]) .le-effect-look, .le-effect-look[data-effect=custom] {
+  background: linear-gradient(90deg, #ff6fa8 0 25%, #b9a2ff 25% 50%, #ffffff 50% 75%, #5aa9ff 75%); }
+@keyframes le-breathe { 50% { opacity: .25; } }
+@keyframes le-cycle { to { background-position: -200% 0; } }
+
+/* 颜色 */
+.le-colors { display: grid; gap: 5px; align-content: start; }
+.le-swatches { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.le-swatches .swatch { flex: none; width: 20px; height: 20px; border-width: 2px; }
+.le-label { flex: none; width: 36px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.le-add { display: grid; place-items: center; padding: 0; background: var(--panel) !important; color: var(--muted); font-size: 14px; line-height: 1; }
+.le-hex { width: 92px; padding: 3px 8px; font: 600 13px ui-monospace, Consolas, monospace; }
+.le-swatches .color-input { flex: none; width: 30px; height: 24px; }
+.le-sliders { display: grid; gap: 2px; align-content: start; }
+.le-block { display: grid; gap: 8px; align-content: start; }
+.le-select { padding: 3px 8px; }
+.le-name { width: 160px; padding: 3px 8px; }
+
+/* 方案 */
+.le-schemes { row-gap: 6px; }
+.le-scheme { display: inline-flex; align-items: center; border: 1.5px solid var(--line); border-radius: 99px; background: var(--panel); }
+.le-scheme:hover { border-color: var(--ink); }
+.le-scheme-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: none; padding: 3px 4px 3px 11px; font-size: 12px; font-weight: 700; }
+.le-scheme-act { border: 0; background: none; color: var(--muted); padding: 3px 6px; font-size: 12px; }
+.le-scheme-act:last-child { padding-right: 9px; }
+.le-scheme-act:hover { color: var(--ink); }
+.le-scheme-act[data-state~=armed] { color: var(--bad); font-weight: 800; }
+.le-pager { display: inline-flex; align-items: center; gap: 4px; }
+
+/* 单键：选中的键描边，拖选的框 */
+.kb-key[data-state~=selected] { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 1; }
+.kb-box { position: absolute; z-index: 2; border: 1.5px dashed var(--ink); background: color-mix(in srgb, var(--accent) 14%, transparent); border-radius: 3px; pointer-events: none; }
+
+/* 灯光页摘要（详情卡片里） */
+.light-now { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: var(--radius); }
+.light-now > div { display: grid; gap: 2px; }
+.light-now .le-effect-look { width: 40px; height: 40px; border-radius: 50%; }
+.light-origin { white-space: nowrap; }
+.light-edit { justify-self: start; }
+
+@media (max-height: 700px) {
+  .light-editor { gap: 6px; padding: 8px 14px 10px; }
+  .le-effect { padding: 5px 4px 4px; }
+}

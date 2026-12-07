@@ -325,6 +325,19 @@ impl<'t, T: Transport> Device<'t, T> {
         Ok(zones)
     }
 
+    /// 0x8070 的 getInfo：几个灯区、能不能读当前灯效。
+    pub fn led_info(&mut self) -> Result<led::LedInfo> {
+        let fi = self.feature(led::FEATURE_COLOR_LED_EFFECTS)?;
+        Ok(led::decode_led_info(&self.request_min(fi, 0, &[], 1)?))
+    }
+
+    /// 读一个灯区当前的灯效（函数 0x0E）。只在 [`Device::led_info`] 说能读时调用；回包认不出时是 None。
+    pub fn zone_effect(&mut self, zone: &LedZone) -> Result<Option<Effect>> {
+        let fi = self.feature(led::FEATURE_COLOR_LED_EFFECTS)?;
+        let p = self.request_min(fi, 0x0E, &[zone.zone], 2)?;
+        Ok(led::decode_zone_effect(zone.zone, &zone.effects, &p))
+    }
+
     /// 设置灯效。会先把灯光切到"软件控制"，否则板载配置会覆盖。
     pub fn set_effect(&mut self, zone: &LedZone, effect: &Effect) -> Result<()> {
         let fi = self.feature(led::FEATURE_COLOR_LED_EFFECTS)?;

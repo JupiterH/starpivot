@@ -159,7 +159,7 @@ input, select { font: inherit; color: inherit; }
 .kb-key { position: absolute; display: grid; place-items: center; padding: 0; border: 1.5px solid color-mix(in srgb, var(--ink) 35%, transparent); border-radius: 4px;
   background: var(--soft); color: var(--muted); font: 600 9px/1 var(--font); white-space: pre; overflow: hidden; transition: background .12s, transform .08s; cursor: crosshair; }
 .kb-key:hover { transform: translateY(-1px); border-color: var(--ink); }
-.kb-key[data-state=lit] { border-color: var(--ink); }
+.kb-key[data-state~=lit] { border-color: var(--ink); }
 .kb-knob { position: absolute; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--ink) 35%, transparent);
   background: radial-gradient(circle at 38% 32%, #f4f1eb, #c9c4ba 62%, #aaa497); box-shadow: inset 0 -2px 4px rgb(0 0 0 / 0.18); }
 .kb-tools { display: grid; gap: 8px; }

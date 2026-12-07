@@ -51,7 +51,7 @@
   transform: translateY(-50%) perspective(900px) rotateX(75.52deg) rotate(var(--dev3d-turn, 0deg)); } /* 透视：近处的虚线大、远处小，转动方向不会被看反 */
 .sel-pedestal i:nth-child(3) { inset: -10%; border-width: 1px; opacity: .6; }
 .sel-hp { position: absolute; bottom: 4%; left: 0; right: 0; margin-inline: auto; width: min(320px, 60%); transition: translate var(--detail-dur) var(--detail-ease); display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center;
-  background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 8px 14px; z-index: 2; } /* 压在 3D 画布（出血部分）上面 */
+  background: var(--panel); border: 1.5px solid var(--ink); border-radius: var(--radius); padding: 8px 14px; z-index: 2; transition: translate var(--detail-dur) var(--detail-ease), opacity .25s; } /* 压在 3D 画布（出血部分）上面 */
 .sel-hp > span { font: 900 11px var(--display); letter-spacing: 1px; color: var(--muted); }
 .sel-hp .battery { grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; } /* 电量条（10px）和数字（16px）按中线对齐，不然电量条贴着这一行的顶 */
 .sel-hp .battery-num { font-size: 16px; order: 2; }
@@ -75,7 +75,8 @@
 .sel-detail[data-panel=open] .sel-shift { translate: var(--shift-x, 0) 0; scale: var(--shift-k, 1); }
 .sel-detail[data-panel=open] .sel-hp { translate: var(--shift-x, 0) 0; }
 .sel-detail[data-panel=open] .sel-handle { opacity: 0; pointer-events: none; }
-.sel-detail .sel-arrow:last-child { transition: transform .15s, translate var(--detail-dur) var(--detail-ease); }
+.sel-detail .sel-arrow { transition: transform .15s, opacity .25s; }
+.sel-detail .sel-arrow:last-child { transition: transform .15s, translate var(--detail-dur) var(--detail-ease), opacity .25s; }
 .sel-detail[data-panel=open] .sel-arrow:last-child { translate: var(--arrow-x, 0) 0; }
 /* 名字区展开时右边让出详情卡片 */
 .sel-detail[data-panel=open] .sel-name { right: calc(clamp(340px, 36vw, 420px) - 40px); }

@@ -252,9 +252,15 @@ impl Rongyuan {
                 writable: tested.report_rate.can_write(),
             });
         }
-        if let Some(k) = m.features.key_colors.filter(|_| tested.key_colors.can_write()) {
-            let light = conn.read(f.cmd.get_light);
+        // 灯效每轮读一次：单键灯色要知道在不在用、用哪一套；灯效能写时也报当前灯效（界面不用靠上次存的）
+        let wants_light = m.features.effects && tested.effects.can_write();
+        let key_colors = m.features.key_colors.filter(|_| tested.key_colors.can_write());
+        let light = if wants_light || key_colors.is_some() { conn.read(f.cmd.get_light) } else { None };
+        if let Some(k) = key_colors {
             d.key_lighting = Some(key_lighting(f, &k, light.as_deref()));
+        }
+        if wants_light {
+            d.effect = light.as_deref().and_then(|r| parse_light(f, r));
         }
         if m.features.effects && tested.effects.can_write() {
             // 整个键盘当成一个灯区，支持关、常亮、呼吸、循环
@@ -415,12 +421,14 @@ impl Conn<'_> {
         Ok(())
     }
 
-    /// 整张写完后核对：每块读一次，规则同 [`pixel_matches`]。
+    /// 整张写完后核对（见 [`picture_check`]）。读不对的块隔 150 ms 再读，最多读 4 次。
     fn verify_picture(&self, expected: &[u8]) -> bool {
-        (0..self.f.picture.read_chunks).all(|c| {
-            let Some(got) = self.raw_read(&[self.f.cmd.get_picture, 0, c]) else { return false };
-            let want = &expected[c as usize * 64..c as usize * 64 + 64];
-            got.len() >= 64 && got[1..64] == want[1..64] && (got[0] == want[0] || got[0] == 0)
+        let mut last = None;
+        picture_check(expected, self.f.picture.read_chunks, 4, |c| {
+            if last.replace(c) == Some(c) {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            self.raw_read(&[self.f.cmd.get_picture, 0, c])
         })
     }
 
@@ -576,6 +584,18 @@ fn pixel_matches(read_back: &[u8], index: u8, rgb: [u8; 3]) -> bool {
         let at = index as usize * 3 + j;
         let got = read_back.get(at).copied().unwrap_or(0);
         got == rgb[j] || (at.is_multiple_of(64) && got == 0)
+    })
+}
+
+/// 整张颜色图写完后的核对：逐块用 `read` 读回来比，读不对的块再读，最多读 `tries` 次，读对了就算这块过。
+/// 第 0 字节经接收器偶尔会被清成 0，不算不对。经接收器刚写完立刻读，会整块读到全 0（2026-12-06 实测），
+/// 所以不能读一次就下结论。
+fn picture_check(expected: &[u8], chunks: u8, tries: u32, mut read: impl FnMut(u8) -> Option<Vec<u8>>) -> bool {
+    (0..chunks).all(|c| {
+        let want = &expected[c as usize * 64..c as usize * 64 + 64];
+        (0..tries).any(|_| {
+            read(c).is_some_and(|got| got.len() >= 64 && got[1..64] == want[1..64] && (got[0] == want[0] || got[0] == 0))
+        })
     })
 }
 
@@ -740,6 +760,31 @@ fn light_payload(f: &Family, effect: &Effect) -> [u8; 65] {
 /// 写命令的报告里第 0 字节是报告 ID、第 1 字节是命令，参数从第 2 字节开始。
 fn light_matches(f: &Family, reply: &[u8], written: &[u8; 65]) -> bool {
     reply.first() == Some(&f.cmd.get_light) && reply.get(1..8) == Some(&written[2..9])
+}
+
+/// 速度档（0 最慢）→ 周期（毫秒）：每一档取 [`speed_of`] 换算回同一档的代表值。
+const PERIOD_OF_SPEED: [u16; 5] = [8000, 6000, 4000, 2500, 1500];
+
+/// 读回的灯效（0x87 回包）→ 灯效；自定义灯色和不认识的模式返回 None。和 [`light_payload`] 互逆：
+/// 周期、强度按档位取代表值，Keydous 的「纯白」换回纯白。
+fn parse_light(f: &Family, r: &[u8]) -> Option<Effect> {
+    let l = &f.light;
+    if r.first() != Some(&f.cmd.get_light) || r.len() < 8 {
+        return None;
+    }
+    let (mode, speed_byte, bright) = (r[1], r[2], r[3]);
+    let rgb = [r[5], r[6], r[7]];
+    let rgb = if rgb == l.white { [0xFF; 3] } else { rgb };
+    let speed = l.max_speed.saturating_sub(speed_byte).min(4);
+    let period_ms = PERIOD_OF_SPEED[speed as usize];
+    let intensity = (u16::from(bright.min(l.max_brightness)) * 100 / u16::from(l.max_brightness.max(1))) as u8;
+    match mode {
+        m if m == l.off => Some(Effect::Off),
+        m if m == l.static_ => Some(Effect::Static { rgb }),
+        m if m == l.breathe => Some(Effect::Breathe { rgb, period_ms, intensity }),
+        m if m == l.neon => Some(Effect::Cycle { period_ms, intensity }),
+        _ => None,
+    }
 }
 
 fn parse_device_id(f: &Family, r: &[u8]) -> Option<u32> {
@@ -919,6 +964,56 @@ mod tests {
         // 循环用霓虹模式（3）；纯白换成 FA FF FA
         assert_eq!(light_payload(F, &Effect::Cycle { period_ms: 10000, intensity: 0 })[2], 3);
         assert_eq!(&light_payload(F, &Effect::Static { rgb: [0xFF; 3] })[6..9], &[0xFA, 0xFF, 0xFA]);
+    }
+
+    #[test]
+    fn picture_check_rereads_a_chunk_that_comes_back_empty() {
+        // 2026-12-06 实测：经接收器整张写完 0.5 秒后，第 0 块读回全 0，过一会儿再读就对了
+        let expected: Vec<u8> = (0..128u8).map(|i| i | 1).collect();
+        let mut first = true;
+        let ok = picture_check(&expected, 2, 3, |c| {
+            let want = expected[c as usize * 64..c as usize * 64 + 64].to_vec();
+            if c == 0 && std::mem::take(&mut first) { Some(vec![0; 64]) } else { Some(want) }
+        });
+        assert!(ok);
+        // 一直不对（写坏了）还是报不对，每块最多读 tries 次
+        let mut reads = 0;
+        let mut wrong = expected.clone();
+        wrong[70] ^= 0xFF;
+        assert!(!picture_check(&expected, 2, 3, |c| {
+            reads += 1;
+            Some(wrong[c as usize * 64..c as usize * 64 + 64].to_vec())
+        }));
+        assert_eq!(reads, 1 + 3, "第 0 块一次就对，第 1 块读满 3 次");
+        // 第 0 字节经接收器偶尔被清成 0，不算不对
+        let mut zero0 = expected[..64].to_vec();
+        zero0[0] = 0;
+        assert!(picture_check(&expected[..64], 1, 1, |_| Some(zero0.clone())));
+    }
+
+    #[test]
+    fn current_effect_is_read_back_from_the_light_reply() {
+        // 写进去的灯效，读回（87 + 同样的参数）能还原成同一个灯效；周期、强度按档位取代表值
+        for e in [
+            Effect::Off,
+            Effect::Static { rgb: [0xFF, 0, 0] },
+            Effect::Static { rgb: [0xFF; 3] }, // 纯白写成 FA FF FA，读回还是纯白
+            Effect::Breathe { rgb: [0, 0x80, 0xFF], period_ms: 4000, intensity: 100 },
+            Effect::Cycle { period_ms: 8000, intensity: 50 },
+        ] {
+            let w = light_payload(F, &e);
+            let mut r = vec![0x87];
+            r.extend_from_slice(&w[2..9]);
+            assert_eq!(parse_light(F, &reply(&r)), Some(e));
+        }
+        // 2026-12-02 实测的读回：常亮 E0605F
+        assert_eq!(
+            parse_light(F, &reply(&[0x87, 0x01, 0x04, 0x04, 0x07, 0xE0, 0x60, 0x5F])),
+            Some(Effect::Static { rgb: [0xE0, 0x60, 0x5F] })
+        );
+        // 自定义灯色（模式 13）不算这几种灯效；回包不是灯效也不算
+        assert_eq!(parse_light(F, &reply(&[0x87, 0x0D, 0x04, 0x02, 0x00, 0x00, 0xC8, 0xC8])), None);
+        assert_eq!(parse_light(F, &reply(&[0x84, 0x01, 0x04, 0x04, 0x07, 0xE0, 0x60, 0x5F])), None);
     }
 
     #[test]

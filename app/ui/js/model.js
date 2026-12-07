@@ -56,6 +56,9 @@ export function fromBackend(r, host) {
     .map(([, k]) => k);
   const saved = store.get("lights")[r.key];
   const choices = r.dpi?.choices;
+  // 灯光：先用星枢上次存的；设备读得回当前灯效时以设备为准（自定义灯色在用时由 keyLightingOf 给）
+  const lastSet = { effect: "static", color: "#ec9bbd", period: 4000, bright: 100, ...saved };
+  const read = r.effect && !r.key_lighting?.active ? lightFromDevice(lastSet, r.effect) : null;
   return {
     key: r.key,
     model: r.model,
@@ -88,7 +91,9 @@ export function fromBackend(r, host) {
     // writable 为 false（罗技鼠标在板载配置模式）时只显示当前值，不给选项
     rate: r.rate ? { current: r.rate.current, choices: r.rate.choices, writable: r.rate.writable !== false && r.rate.choices.length > 1 } : null,
     lighting: effects.length
-      ? { effects: r.key_lighting ? [...effects, "custom"] : effects, effect: "static", color: "#ec9bbd", period: 4000, bright: 100, ...saved, ...keyLightingOf(r, saved) }
+      ? { effects: r.key_lighting ? [...effects, "custom"] : effects, ...lastSet, ...keyLightingOf(r, saved), ...read,
+        // 读不回灯效的设备（界面注明「上次由星枢设置」）
+        fromDevice: !!read || !!r.key_lighting?.active }
       : null,
     buttons: [], // 改键还没实现
     // 型号有、但这种连接下还没实机验证过写入的功能：只显示读数，在概览和灯光页说明
@@ -97,6 +102,30 @@ export function fromBackend(r, host) {
       : null,
     demo: false,
   };
+}
+
+const hex = (rgb) => "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
+
+/**
+ * 设备读回的灯效（后端的 Effect）→ 界面的灯光字段 { effect, color, period, bright }。
+ * 和星枢上次设的（saved）写出来一样时用 saved：常亮的亮度缩进了颜色里，读回来分不出颜色和亮度。
+ * 不一样（被别的软件改过）就按设备上的；关灯时颜色、周期沿用 saved。
+ */
+export function lightFromDevice(saved, e) {
+  const fromDev = fromEffect(saved, e);
+  const same = saved.effect === e.kind && JSON.stringify(effectOf(saved)) === JSON.stringify(effectOf(fromDev));
+  return same ? { effect: saved.effect, color: saved.color, period: saved.period, bright: saved.bright } : fromDev;
+}
+
+function fromEffect(saved, e) {
+  const bright = (i) => (i ? i : 100);
+  switch (e.kind) {
+    case "off": return { effect: "off", color: saved.color, period: saved.period, bright: saved.bright };
+    case "static": return { effect: "static", color: hex(e.rgb), period: saved.period, bright: 100 };
+    case "breathe": return { effect: "breathe", color: hex(e.rgb), period: e.period_ms, bright: bright(e.intensity) };
+    case "cycle": return { effect: "cycle", color: saved.color, period: e.period_ms, bright: bright(e.intensity) };
+  }
+  return { ...saved };
 }
 
 /** 统一成 0~100 的电量；只报档位的设备按档位换算。 */

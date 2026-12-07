@@ -45,3 +45,16 @@ export function detailShift({ pageW, padX, arrowW, panelW, gap, figureW }) {
     arrowDx: -(panelW + gap),
   };
 }
+
+/**
+ * 灯光编辑时设备图那一层（.sel-shift）往上挪多少（dy）、缩多少（k）：
+ * 模型连同底座（box，页面坐标）整个放进 [top, bottom]（页头下沿到编辑区上沿），上下居中；放不下就等比缩小，
+ * 不放大，最小缩到 0.25（窗口再矮也看得见）。缩放以 .sel-shift 的中心为原点（CSS scale 的默认原点）。
+ */
+export function editShift({ shiftTop, shiftH, boxTop, boxH, top, bottom }) {
+  const room = Math.max(0, bottom - top);
+  const k = Math.max(0.25, Math.min(1, boxH > 0 ? room / boxH : 1));
+  const c = shiftTop + shiftH / 2;
+  const want = top + (room - boxH * k) / 2;
+  return { dy: want - (c + (boxTop - c) * k), k };
+}
