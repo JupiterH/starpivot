@@ -52,16 +52,19 @@ fn clean(name: &str) -> Option<String> {
 
 impl Library {
     /// 打开方案库。文件不存在是空库；文件坏了改名成 `.bad` 留着，当成空库（不让一个坏文件挡住整个灯光页）。
-    pub fn open(path: &Path) -> Self {
+    /// 文件在、但这一下读不了（被同步盘、杀毒软件占着，没有权限）报错，不当成空库：
+    /// 当成空库的话，下一次保存会把原来的方案和套名整份覆盖掉。
+    pub fn open(path: &Path) -> Result<Self, String> {
         let data = match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
                 eprintln!("方案库 {} 读不出来（{e}），另存为 .bad，从空库开始", path.display());
                 let _ = std::fs::rename(path, path.with_extension("json.bad"));
                 Data::default()
             }),
-            Err(_) => Data::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::default(),
+            Err(e) => return Err(format!("方案库现在读不了（{e}），稍后再试")),
         };
-        Self { path: path.to_owned(), data }
+        Ok(Self { path: path.to_owned(), data })
     }
 
     pub fn list(&self) -> &[Scheme] {
@@ -149,7 +152,7 @@ mod tests {
     #[test]
     fn create_list_rename_delete_and_read_back_from_disk() {
         let path = temp("crud");
-        let mut lib = Library::open(&path);
+        let mut lib = Library::open(&path).unwrap();
         assert!(lib.list().is_empty());
         let a = lib.create("  樱花  ", Some("nj98".into()), json!({ "keys": { "41": "#ff88aa" } }), 100).unwrap();
         let b = lib.create("全红", None, json!({ "effect": "static", "color": "#ff0000" }), 200).unwrap();
@@ -157,11 +160,11 @@ mod tests {
         assert_ne!(a.id, b.id);
         lib.rename(&a.id, "樱花 2").unwrap();
         // 每一步都马上存盘：改名后立刻重开就能看到
-        assert_eq!(Library::open(&path).list()[0].name, "樱花 2");
+        assert_eq!(Library::open(&path).unwrap().list()[0].name, "樱花 2");
         lib.delete(&b.id).unwrap();
 
         // 重新打开（相当于重启星枢）：改名和删除都在
-        let lib = Library::open(&path);
+        let lib = Library::open(&path).unwrap();
         let names: Vec<_> = lib.list().iter().map(|s| (s.name.as_str(), s.layout.as_deref())).collect();
         assert_eq!(names, [("樱花 2", Some("nj98"))]);
         assert_eq!(lib.list()[0].body, json!({ "keys": { "41": "#ff88aa" } }));
@@ -171,17 +174,17 @@ mod tests {
     #[test]
     fn deleted_ids_are_not_reused() {
         let path = temp("ids");
-        let mut lib = Library::open(&path);
+        let mut lib = Library::open(&path).unwrap();
         let a = lib.create("一", None, json!({}), 0).unwrap();
         lib.delete(&a.id).unwrap();
-        let b = Library::open(&path).create("二", None, json!({}), 0).unwrap();
+        let b = Library::open(&path).unwrap().create("二", None, json!({}), 0).unwrap();
         assert_ne!(a.id, b.id);
     }
 
     #[test]
     fn empty_names_and_missing_schemes_are_errors() {
         let path = temp("errors");
-        let mut lib = Library::open(&path);
+        let mut lib = Library::open(&path).unwrap();
         assert!(lib.create("   ", None, json!({}), 0).is_err());
         let a = lib.create("一", None, json!({}), 0).unwrap();
         assert!(lib.rename(&a.id, "").is_err());
@@ -195,36 +198,45 @@ mod tests {
     #[test]
     fn update_replaces_the_body_and_keeps_the_name() {
         let path = temp("update");
-        let mut lib = Library::open(&path);
+        let mut lib = Library::open(&path).unwrap();
         let a = lib.create("一", None, json!({ "v": 1 }), 0).unwrap();
         lib.update(&a.id, json!({ "v": 2 })).unwrap();
-        let lib = Library::open(&path);
+        let lib = Library::open(&path).unwrap();
         assert_eq!((lib.list()[0].name.as_str(), &lib.list()[0].body), ("一", &json!({ "v": 2 })));
     }
 
     #[test]
     fn slot_names_survive_a_restart() {
         let path = temp("slots");
-        let mut lib = Library::open(&path);
+        let mut lib = Library::open(&path).unwrap();
         lib.set_slot_name("rongyuan:1021", 2, " 游戏 ").unwrap();
         lib.set_slot_name("rongyuan:1021", 0, "办公").unwrap();
         lib.set_slot_name("other", 1, "x").unwrap();
         lib.set_slot_name("other", 1, "").unwrap(); // 清空名字
 
-        let lib = Library::open(&path);
+        let lib = Library::open(&path).unwrap();
         assert_eq!(lib.slot_names("rongyuan:1021"), [Some("办公".into()), None, Some("游戏".into())]);
         assert!(lib.slot_names("other").is_empty());
         assert!(lib.slot_names("没见过的键盘").is_empty());
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_right_now_is_an_error_not_an_empty_library() {
+        // 读的时候出错（这里用一个同名目录代替被占用的文件）：报错，不当成空库，免得下一次保存把它盖掉
+        let path = temp("unreadable");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(Library::open(&path).is_err());
+        assert!(path.is_dir());
+    }
+
+    #[test]
     fn a_broken_file_starts_empty_and_is_kept_aside() {
         let path = temp("broken");
         std::fs::write(&path, b"{ not json").unwrap();
-        let mut lib = Library::open(&path);
+        let mut lib = Library::open(&path).unwrap();
         assert!(lib.list().is_empty());
         assert!(path.with_extension("json.bad").exists());
         lib.create("一", None, json!({}), 0).unwrap();
-        assert_eq!(Library::open(&path).list().len(), 1);
+        assert_eq!(Library::open(&path).unwrap().list().len(), 1);
     }
 }
