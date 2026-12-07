@@ -2,6 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod images;
+// 托盘条目只有 Windows 用（每台设备一个通知区图标）；测试在所有平台都跑
+#[cfg(any(windows, test))]
+mod tray;
+#[cfg(windows)]
+mod tray_icon;
+#[cfg(windows)]
+mod tray_win;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -33,11 +40,15 @@ struct Settings {
     /// 用户给设备改的名字：设备 key → 名字。没改过的设备用设备自己的名字。
     #[serde(default)]
     names: BTreeMap<String, String>,
+    /// Windows 通知区每台设备一个电量图标：用户手动选过的设备 key → 显示 / 不显示。
+    /// 没选过的设备按默认规则（有电量读数的显示），见 tray.rs。
+    #[serde(default)]
+    tray: BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { low_battery_alert: Some(20), names: BTreeMap::new() }
+        Self { low_battery_alert: Some(20), names: BTreeMap::new(), tray: BTreeMap::new() }
     }
 }
 
@@ -111,7 +122,36 @@ fn tray_text(devs: &[DeviceInfo], name: impl Fn(&DeviceInfo) -> String) -> Strin
         .join(" · ")
 }
 
+/// 电量不高于多少算低电量（托盘图标的低电量样式）：跟低电量提醒的阈值一致，提醒关掉时按 20%。
+#[cfg(windows)]
+fn low_at(app: &AppHandle) -> u8 {
+    app.state::<AlertState>().0.lock().unwrap_or_else(|e| e.into_inner()).threshold.unwrap_or(20)
+}
+
+/// 总托盘图标的菜单。Windows 上多一个子菜单，选哪些设备在通知区单独显示电量图标。
+fn tray_menu(app: &AppHandle, #[allow(unused)] devs: &[DeviceInfo]) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "open", "打开星枢", true, None::<&str>)?;
+    let refresh_item = MenuItem::with_id(app, "refresh", "刷新电量", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    #[cfg(windows)]
+    {
+        let choices = tray_win::choices_submenu(app, devs)?;
+        Menu::with_items(app, &[&open, &refresh_item, &choices, &quit])
+    }
+    #[cfg(not(windows))]
+    Menu::with_items(app, &[&open, &refresh_item, &quit])
+}
+
+#[cfg(windows)]
+fn rebuild_tray_menu(app: &AppHandle, devs: &[DeviceInfo]) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY_ID), tray_menu(app, devs)) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
 fn update_tray(app: &AppHandle, devs: &[DeviceInfo]) {
+    #[cfg(windows)]
+    tray_win::sync(app, devs.to_vec(), low_at(app), rebuild_tray_menu);
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let text = tray_text(devs, |d| display_name(app, d, true));
         let tip = if text.is_empty() { "星枢：没有在线设备".to_string() } else { text.clone() };
@@ -334,15 +374,37 @@ fn set_device_name(
     Ok(())
 }
 
-/// 设置低电量提醒阈值；null 表示关闭。
+/// 设置低电量提醒阈值；null 表示关闭。托盘图标的低电量样式跟着变。
 #[tauri::command]
-fn set_low_battery_alert(app: AppHandle, alerts: State<'_, AlertState>, threshold: Option<u8>) -> Result<(), String> {
+fn set_low_battery_alert(
+    app: AppHandle,
+    alerts: State<'_, AlertState>,
+    hub: State<'_, HubState>,
+    threshold: Option<u8>,
+) -> Result<(), String> {
     let threshold = threshold.map(|t| t.clamp(5, 50));
     let mut s = load_settings(&app);
     s.low_battery_alert = threshold;
     save_settings(&app, &s)?;
     alerts.0.lock().unwrap_or_else(|e| e.into_inner()).threshold = threshold;
+    update_tray(&app, &hub.with(|h| h.devices()));
     Ok(())
+}
+
+/// 选一台设备在 Windows 通知区显不显示单独的电量图标（其他系统只存下设置）。
+#[tauri::command]
+fn set_tray_device(app: AppHandle, key: String, shown: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tray_win::set_choice(&app, &key, shown, low_at(&app), rebuild_tray_menu);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut s = load_settings(&app);
+        s.tray.insert(key, shown);
+        save_settings(&app, &s)
+    }
 }
 
 // ---------- 设备图片 ----------
@@ -483,9 +545,16 @@ fn toggle_window(app: &AppHandle) {
         if w.is_visible().unwrap_or(false) {
             let _ = w.hide();
         } else {
-            let _ = w.show();
-            let _ = w.set_focus();
+            show_window(app);
         }
+    }
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
     }
 }
 
@@ -520,6 +589,11 @@ fn main() {
             diagnostics,
             get_settings,
             set_low_battery_alert,
+            set_tray_device,
+            #[cfg(windows)]
+            tray_win::tray_card_hover,
+            #[cfg(windows)]
+            tray_win::tray_card_current,
             set_device_name,
             device_images,
             set_device_image,
@@ -547,15 +621,17 @@ fn main() {
             let settings = load_settings(app.handle());
             app.manage(AlertState(Mutex::new(LowBattery::new(settings.low_battery_alert))));
             app.manage(Names(Mutex::new(settings.names)));
+            #[cfg(windows)]
+            tray_win::manage(app.handle(), settings.tray);
             for p in hub.problems() {
                 eprintln!("设备数据：{p}");
             }
             app.manage(HubState(Arc::new(Mutex::new(hub))));
+            // 托盘卡片窗口：建窗口时主窗口的页面可能已经开始调用命令，所以放在所有状态都登记好之后
+            #[cfg(windows)]
+            tray_win::create_card(app.handle())?;
 
-            let open = MenuItem::with_id(app, "open", "打开星枢", true, None::<&str>)?;
-            let refresh_item = MenuItem::with_id(app, "refresh", "刷新电量", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &refresh_item, &quit])?;
+            let menu = tray_menu(app.handle(), &[])?;
 
             // macOS 菜单栏用单色模板图标（icons/icon-tray-template.png，编译时嵌进去），
             // 系统按深浅菜单栏自动上色。
@@ -581,6 +657,11 @@ fn main() {
                         tauri::async_runtime::spawn(background_refresh(app.clone()));
                     }
                     "quit" => app.exit(0),
+                    #[cfg(windows)]
+                    id => {
+                        tray_win::on_menu_event(app, id, low_at(app), rebuild_tray_menu);
+                    }
+                    #[cfg(not(windows))]
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, ev| {
