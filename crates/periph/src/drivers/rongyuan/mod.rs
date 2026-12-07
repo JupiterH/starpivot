@@ -63,6 +63,7 @@ impl Driver for Rongyuan {
         let mut out: Vec<DeviceInfo> = Vec::new();
         // 先有线、再接收器：接收器上的键盘不在线时，要知道有线这边有没有认出键盘
         for pass in [Link::Wired, Link::Dongle] {
+            let mut found: Vec<Found> = Vec::new();
             for info in ctx.api.device_list() {
                 if info.usage_page() != 0xFFFF || info.usage() != 0x0002 {
                     continue;
@@ -74,6 +75,7 @@ impl Driver for Rongyuan {
                     continue;
                 }
                 let Ok(dev) = ctx.api.open_path(info.path()) else { continue };
+                let mut hit = None;
                 for (link, f) in candidates {
                     let conn = Conn { dev: &dev, link, f };
                     if link == Link::Dongle {
@@ -96,15 +98,29 @@ impl Driver for Rongyuan {
                         self.owners.insert(info.path().to_owned(), id);
                         self.claims.push(ids);
                     }
-                    // 接收器在键盘插着线时报「不在线」（2026-12-02 / 03 实测），所以同一轮有线和接收器都读到这个 ID，
-                    // 是两把同型号键盘，不是同一把：都显示
-                    let place = place_of(info.serial_number(), info.path());
-                    let taken: Vec<&str> = out.iter().map(|d| d.key.as_str()).collect();
-                    let key = key_for(id, &place, self.places.get(&place).map(String::as_str), &taken);
-                    self.places.insert(place, key.clone());
-                    out.push(self.describe(&conn, m, ids, key, info.path()));
+                    hit = Some((link, f, m, id));
                     break;
                 }
+                if let Some((link, f, m, id)) = hit {
+                    let place = place_of(info.serial_number(), info.path());
+                    found.push(Found { dev, link, f, m, ids, id, place, path: info.path().to_owned() });
+                }
+            }
+            // 接收器在键盘插着线时报「不在线」（2026-12-02 / 03 实测），所以同一轮有线和接收器都读到这个 ID，
+            // 是两把同型号键盘，不是同一把：都显示。这一轮这种连接的都认出来以后再统一给 key，
+            // 上次用过的位置先拿回自己的 key，免得按枚举顺序被新插上的同型号抢走。
+            // 有线和接收器之间不这样留：走 2.4G 的那把插上线的一瞬间，接收器如果还报在线，会被当成两把，
+            // 留给接收器的话这把键盘插线后就换了 key（名字、图片、灯色备份都对不上）。所以仍是有线先拿
+            // rongyuan:{id}；代价是两把同型号一把走 2.4G、另一把插线时，有线那把拿走 2.4G 那把的 key
+            let taken: Vec<String> = out.iter().map(|d| d.key.clone()).collect();
+            let wanted: Vec<_> =
+                found.iter().map(|x| (x.id, x.place.as_str(), self.places.get(&x.place).map(String::as_str))).collect();
+            let keys = assign_keys(&wanted, &taken);
+            for (x, key) in found.into_iter().zip(keys) {
+                self.places.insert(x.place, key.clone());
+                let conn = Conn { dev: &x.dev, link: x.link, f: x.f };
+                let d = self.describe(&conn, x.m, x.ids, key, &x.path);
+                out.push(d);
             }
         }
         out
@@ -319,6 +335,19 @@ fn unverified(m: &Model, link: Link) -> Vec<String> {
 }
 
 /// 一条连到键盘的通道：打开的 HID 设备、连接方式和键盘的方案。
+/// 一轮里认出来、还没给 key 的一把键盘。
+struct Found {
+    dev: HidDevice,
+    link: Link,
+    f: &'static Family,
+    m: &'static Model,
+    ids: (u16, u16),
+    id: u32,
+    /// 连接位置（见 [`place_of`]）
+    place: String,
+    path: CString,
+}
+
 struct Conn<'a> {
     dev: &'a HidDevice,
     link: Link,
@@ -687,6 +716,29 @@ fn place_of(serial: Option<&str>, path: &CStr) -> String {
     }
 }
 
+/// 给同一轮、同一种连接认出来的几把键盘一起选 key：`found` 是每把的 (设备 ID, 位置, 这个位置上次用的 key)，
+/// `taken` 是这一轮已经给出去的。上次用过 key 的位置先拿回自己的（没被占的话），新来的再用 [`key_for`] 选，
+/// 所以先插着的那把不会因为枚举顺序把 key 让给新插上的同型号。
+fn assign_keys(found: &[(u32, &str, Option<&str>)], taken: &[String]) -> Vec<String> {
+    let mut taken = taken.to_vec();
+    let mut keys: Vec<Option<String>> = vec![None; found.len()];
+    for (i, (_, _, last)) in found.iter().enumerate() {
+        if let Some(k) = last.filter(|k| !taken.iter().any(|t| t == k)) {
+            taken.push(k.to_string());
+            keys[i] = Some(k.to_string());
+        }
+    }
+    for (i, (id, place, _)) in found.iter().enumerate() {
+        if keys[i].is_none() {
+            let refs: Vec<&str> = taken.iter().map(String::as_str).collect();
+            let k = key_for(*id, place, None, &refs);
+            taken.push(k.clone());
+            keys[i] = Some(k);
+        }
+    }
+    keys.into_iter().flatten().collect()
+}
+
 /// 给这一轮读到的键盘选 key。`last` 是这个位置上次用的 key，`taken` 是这一轮已经给出去的。
 /// * 上次用过、这一轮还没被占：接着用，两把同型号的不会互换卡片；
 /// * 否则用 `rongyuan:{id}`：只有一把时永远是它，改过的名字、图片和灯色备份都不丢；
@@ -877,6 +929,20 @@ mod tests {
         assert_eq!(key_for(1021, &d, Some(&second), &[]), second);
         // 第一把插回来，接着用 rongyuan:1021
         assert_eq!(key_for(1021, &w, Some("rongyuan:1021"), &[&second]), "rongyuan:1021");
+    }
+
+    #[test]
+    fn a_newly_plugged_keyboard_does_not_take_the_key_of_the_one_already_there() {
+        let (a, b) = ("path:a", "path:b");
+        // 只有 a：rongyuan:1021
+        assert_eq!(assign_keys(&[(1021, a, None)], &[]), ["rongyuan:1021"]);
+        // 同型号的 b 新插上，而且枚举时排在 a 前面：a 还是 rongyuan:1021，b 加短哈希
+        let keys = assign_keys(&[(1021, b, None), (1021, a, Some("rongyuan:1021"))], &[]);
+        assert_eq!(keys[1], "rongyuan:1021");
+        assert!(keys[0].starts_with("rongyuan:1021#"));
+        // 前一种连接这一轮已经用了 rongyuan:1021：上次用它的位置只能另选
+        let keys = assign_keys(&[(1021, a, Some("rongyuan:1021"))], &["rongyuan:1021".to_string()]);
+        assert!(keys[0].starts_with("rongyuan:1021#"));
     }
 
     #[test]
