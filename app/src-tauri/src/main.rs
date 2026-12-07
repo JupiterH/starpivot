@@ -288,7 +288,7 @@ static SCHEMES: Mutex<()> = Mutex::new(());
 fn with_schemes<R>(app: &AppHandle, f: impl FnOnce(&mut periph::schemes::Library) -> Result<R, String>) -> Result<R, String> {
     let _guard = SCHEMES.lock().unwrap_or_else(|e| e.into_inner());
     let path = data_file(app, "light-schemes.json").ok_or("找不到数据目录")?;
-    f(&mut periph::schemes::Library::open(&path))
+    f(&mut periph::schemes::Library::open(&path)?)
 }
 
 #[tauri::command]
