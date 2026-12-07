@@ -63,6 +63,38 @@ impl Effect {
     }
 }
 
+/// getInfo（函数 0）的回包：几个灯区、能不能读当前灯效。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedInfo {
+    pub zones: u8,
+    /// 扩展能力最低位：设备支持函数 0x0E（读某个灯区当前的灯效），做法同 Solaar 的 LEDEffectsInfo
+    pub readable: bool,
+}
+
+/// getInfo 回包：灯区数、非易失能力（2 字节）、扩展能力（2 字节）。回包短的老设备当成读不了。
+pub fn decode_led_info(p: &[u8]) -> LedInfo {
+    let ext = p.get(3..5).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+    LedInfo { zones: p.first().copied().unwrap_or(0), readable: ext & 0x0001 != 0 }
+}
+
+/// 函数 0x0E（读灯区当前灯效）的回包 → 灯效。回包和 setZoneEffect 的参数同一个布局：
+/// 区域、效果下标、10 字节参数。不是这个区、下标不认识、回包太短时返回 None。
+pub fn decode_zone_effect(zone: u8, supported: &[ZoneEffect], p: &[u8]) -> Option<Effect> {
+    if p.len() < 12 || p[0] != zone {
+        return None;
+    }
+    let id = supported.iter().find(|z| z.index == p[1])?.id;
+    let b = &p[2..12];
+    let rgb = [b[0], b[1], b[2]];
+    match id {
+        EFFECT_OFF => Some(Effect::Off),
+        EFFECT_STATIC => Some(Effect::Static { rgb }),
+        EFFECT_BREATHE => Some(Effect::Breathe { rgb, period_ms: u16::from_be_bytes([b[3], b[4]]), intensity: b[6] }),
+        EFFECT_CYCLE => Some(Effect::Cycle { period_ms: u16::from_be_bytes([b[5], b[6]]), intensity: b[7] }),
+        _ => None,
+    }
+}
+
 /// getZoneEffectInfo（函数 2）的回包。
 pub fn decode_zone_effect_info(p: &[u8]) -> ZoneEffect {
     ZoneEffect { index: p[1], id: u16::from_be_bytes([p[2], p[3]]) }

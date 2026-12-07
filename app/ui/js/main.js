@@ -3,20 +3,24 @@ import { debounce, toast } from "./dom.js";
 import * as api from "./api.js";
 import * as store from "./store.js";
 import * as W from "./widgets.js";
-import { fromBackend, effectOf, pictureOf } from "./model.js";
+import { fromBackend, pictureOf } from "./model.js";
 import { setPainter } from "./paint.js";
 import { demoDevices, demoHistory } from "./demo.js";
-import { loadThemes, applyTheme, palette } from "./themes.js";
-import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
-import { drawPicker } from "./picker.js";
+import { loadThemes, applyAppearance, palette } from "./themes.js";
+import { setCustomImages, setCustomModels, setDisplay, refresh3d, reset3dView } from "./images.js";
+import { renderSettings } from "./settings.js";
 import { mountTitlebar } from "./titlebar.js";
 import * as select from "./layouts/select.js";
+import { lightEditor, startSession } from "./lighteditor.js";
+import * as schemes from "./schemes.js";
 
 // 只有「展台」一种布局，不提供切换。body[data-layout=select] 仍然写上，主题 CSS 依赖它；
-// body[data-view] 是 home（主界面）或 device（详情页）。
+// body[data-view] 是 home（主页）、device（设备页）或 settings（设置页）。
 const LAYOUT = "select";
 
-const S = { view: "home", devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
+// panel：设备页的详情卡片是否展开（从主页点进设备页时收起，切换设备、进出设置页时保持）
+// lightEdit：正在编辑灯光时的编辑会话（lighteditor.js），页面重画后接着用
+const S = { view: "home", backTo: "home", panel: false, lightEdit: null, wantsDarkButLight: false, devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
   settings: { low_battery_alert: 20, names: {} }, images: {}, models: {} };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
@@ -45,7 +49,9 @@ async function refresh() {
 let pointerDown = false;
 window.addEventListener("pointerdown", () => (pointerDown = true), true);
 const TEXT_FIELDS = "#root input:not([type]), #root input[type=text], #root input[type=search], #root textarea";
-const busy = () => pointerDown || S.editing || !!document.activeElement?.closest?.(TEXT_FIELDS);
+// 页面过渡（主页 ↔ 设备页）进行中也先不重画，免得过渡里的新页面被换掉
+let transitioning = false;
+const busy = () => pointerDown || transitioning || S.editing || !!document.activeElement?.closest?.(TEXT_FIELDS);
 
 /** 后台刷新推来的新数据。用户正在操作时先存着，等松手或离开输入框再更新，不打断设置。 */
 let pending = null;
@@ -61,7 +67,10 @@ async function loadProblems() {
 }
 function flushPending() {
   if (!pending || busy()) return;
+  const wasOffline = new Set(S.devices.filter((d) => d.online === false).map((d) => d.key));
   S.devices = withLabels(pending.map((r) => fromBackend(r, S.host)));
+  // 设备重连：键盘上的颜色可能在断开期间被改过，已读的几套作废，下次用到时重新读
+  for (const d of S.devices) if (wasOffline.has(d.key) && d.online !== false) d.lighting?.loaded?.clear();
   pending = null;
   render();
 }
@@ -94,79 +103,74 @@ function loadKeyColors(d, slot, force = false) {
   });
 }
 
-/** 改单键颜色按设备排队，一批写完再写下一批，保证先涂的先写。 */
-const keyQueue = new Map();
-const keyChain = new Map();
-/** 正在切换自定义灯色套号的设备：切完之前不读颜色，免得读到切换前的那一套。 */
-const switching = new Set();
 const lastKeyTry = new Map();
-const hexRgb = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+
+/** 写设备按设备排队：一批写完再写下一批（自定义灯色要先切套号再写键，顺序不能乱）。 */
+const writeChain = new Map();
+function runOps(d, ops) {
+  const next = (writeChain.get(d.key) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    for (const op of ops) {
+      if (op.kind === "effect") await api.setEffect(d.key, op.effect);
+      else if (op.kind === "custom") await api.setCustomLight(d.key, op.slot, op.brightness);
+      else if (op.kind === "keys") await api.setKeyColors(d.key, op.slot, op.colors);
+    }
+  });
+  writeChain.set(d.key, next);
+  return next;
+}
+
+/** 灯光编辑器读写设备和方案用的接口；演示设备和浏览器预览时不碰设备，方案存在本地。 */
+function lightIO(d) {
+  const demo = !!d.demo || !api.inApp;
+  return {
+    demo,
+    run: (ops) => (demo ? Promise.resolve() : runOps(d, ops)),
+    read: (slot) => (demo ? Promise.resolve({ ...(d.lighting.pictures?.[slot] ?? {}) }) : api.keyColors(d.key, slot).then(pictureOf)),
+    restore: (slot) => api.restoreKeyColors(d.key, slot).then(pictureOf),
+    slotNames: () => schemes.slotNames(demo, d.key),
+    setSlotName: (slot, name) => schemes.setSlotName(demo, d.key, slot, name),
+    schemes: () => schemes.list(demo),
+    create: (name, layout, body) => schemes.create(demo, name, layout, body),
+    rename: (id, name) => schemes.rename(demo, id, name),
+    remove: (id) => schemes.remove(demo, id),
+  };
+}
+
+/** 灯光编辑：开始（布局把编辑区滑出来）、结束（收起编辑区，动画结束后重画详情卡片）。 */
+let lightEditHooks = null;
+function startLightEdit(d) {
+  if (!d?.lighting || S.lightEdit) return;
+  S.lightEdit = startSession(d);
+  S.editing = "lighting";
+  if (lightEditHooks) lightEditHooks.enter(); else render();
+}
+function endLightEdit() {
+  S.lightEdit?.dispose?.();
+  S.lightEdit = null;
+  S.editing = null;
+  setPainter(null);
+  lightEditHooks?.exit();
+  // 编辑区收起的动画结束后再重画（详情卡片里的灯光摘要换成刚保存的）
+  setTimeout(() => { if (!S.lightEdit) { render(); flushPending(); } }, 520);
+}
+/** 要离开编辑（Esc、返回、齿轮）：交给编辑器，有没保存的改动时它会先问。返回 true 表示正在编辑。 */
+const leaveLightEdit = () => { if (!S.lightEdit) return false; S.lightEdit.requestClose?.(); return true; };
 
 const actions = {
+  /** 手柄的指示灯：只更新设备图（手柄的灯还不能写）。其余设备的灯光都在灯光编辑器里改（lighteditor.js）。 */
   onLight(d) {
     d ??= selected();
-    if (!d) return;
-    updateImages(d);
-    if (d.demo || !d.lighting?.effects) return;
-    const L = d.lighting;
-    store.patchMap("lights", d.key, { effect: L.effect, color: L.color, period: L.period, bright: L.bright, slot: L.slot });
-    if (L.effect === "custom") {
-      if (!L.live) return;
-      // 切到这一套（亮度也写上），再把这一套的颜色读进编辑器
-      switching.add(d.key);
-      debounce("light:" + d.key, 250, () => api.setCustomLight(d.key, L.slot, L.customBright)
-        .then(() => { switching.delete(d.key); return loadKeyColors(d, L.slot); })
-        .catch((e) => { switching.delete(d.key); toast(`自定义灯色设置失败：${e}`, true); }));
-      return;
-    }
-    const effect = effectOf(L);
-    if (effect) debounce("light:" + d.key, 250, () => api.setEffect(d.key, effect).catch((e) => toast(`灯光设置失败：${e}`, true)));
-  },
-  /** 只更新界面上的发光效果，不写设备（取色器拖动时用）。 */
-  previewLight(d) {
     if (d) updateImages(d);
   },
-  /** 单键改色：changes 是 { 键码: "#rrggbb" 或 null（擦掉 = 不亮） }。编辑器在每一笔松手时调一次；
-   *  连续点几下的合并成一次写入（每次写入键盘都会刷一遍灯，还会和按键抢无线通道）。 */
-  onKeys(changes) {
-    const d = selected();
-    if (!d) return;
-    updateImages(d);
-    if (d.demo || !d.lighting?.live) return;
-    const L = d.lighting;
-    let q = keyQueue.get(d.key);
-    if (!q || q.slot !== L.slot) keyQueue.set(d.key, (q = { slot: L.slot, colors: new Map() }));
-    for (const [code, c] of Object.entries(changes)) q.colors.set(+code, c ? hexRgb(c) : [0, 0, 0]);
-    debounce("keys:" + d.key, 600, () => {
-      const job = keyQueue.get(d.key);
-      keyQueue.delete(d.key);
-      if (!job) return;
-      const colors = [...job.colors].map(([code, rgb]) => ({ code, rgb }));
-      const next = (keyChain.get(d.key) ?? Promise.resolve())
-        .then(() => api.setKeyColors(d.key, job.slot, colors))
-        .catch((e) => toast(`键盘灯色没写进去：${e}`, true));
-      keyChain.set(d.key, next);
-    });
-  },
-  /** 编辑器要显示的这一套还没读过：从键盘读（键盘正在用这一套时）。 */
-  loadKeys() {
-    const d = selected();
-    if (!d?.lighting?.live || switching.has(d.key)) return;
+  /** 编辑器要显示的这一套还没读过：从键盘读（键盘正在用这一套时）。quiet：读失败只记日志不弹提示（主页上预读时）。 */
+  loadKeys(d = selected(), { quiet = false } = {}) {
+    if (!d?.lighting?.live) return;
     // 读失败了 10 秒内不再试，免得每次重画都弹一次错
     const tag = `${d.key}#${d.lighting.slot}`;
     if (Date.now() - (lastKeyTry.get(tag) ?? 0) < 10000) return;
     lastKeyTry.set(tag, Date.now());
-    debounce("loadkeys:" + d.key, 50, () => loadKeyColors(d, d.lighting.slot).catch((e) => toast(`读键盘灯色失败：${e}`, true)));
-  },
-  /** 用星枢第一次改动前的备份，把当前这一套恢复成原来的颜色。 */
-  restoreKeys() {
-    const d = selected();
-    if (!d?.lighting?.live) return;
-    const L = d.lighting, slot = L.slot;
-    toast("正在恢复这一套原来的颜色…");
-    api.restoreKeyColors(d.key, slot)
-      .then((colors) => { L.pictures[slot] = pictureOf(colors); L.loaded.add(slot); render(); toast(`已恢复第 ${slot + 1} 套原来的颜色`); })
-      .catch((e) => toast(`恢复失败：${e}`, true));
+    debounce("loadkeys:" + d.key, 50, () => loadKeyColors(d, d.lighting.slot)
+      .catch((e) => (quiet ? console.warn("读键盘灯色失败：", e) : toast(`读键盘灯色失败：${e}`, true))));
   },
   setDpi(d, v) {
     if (d.demo) return toast(`DPI → ${v}（演示）`);
@@ -299,26 +303,106 @@ async function setAlert(threshold) {
   render();
 }
 
+// ---------- 外观 ----------
+// 系统此刻的状态：深浅色看 prefers-color-scheme（WebView2 和 macOS 都跟系统走），强调色问后端（读 Windows 注册表）
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const system = { dark: darkQuery.matches, accent: null };
+
+/** 按外观设置、系统状态、主题包重新套一遍颜色。 */
+function applyLook() {
+  const t = currentTheme();
+  if (!t) return;
+  const prefs = store.get("appearance");
+  const { scheme } = applyAppearance(t, prefs, system);
+  S.wantsDarkButLight = scheme === "light" && (prefs.mode === "dark" || (prefs.mode === "system" && system.dark));
+}
+
+function setAppearance(patch) {
+  store.set("appearance", { ...store.get("appearance"), ...patch });
+  applyLook();
+  render();
+}
+
+/** 重新读 Windows 强调色，变了就重新上色（启动时、窗口回到前台时各读一次）。 */
+async function syncSystemAccent() {
+  const accent = await api.systemAccent().catch(() => null);
+  if (accent === system.accent) return;
+  system.accent = accent;
+  applyLook();
+  if (S.view === "settings") render();
+}
+darkQuery.addEventListener("change", (e) => { system.dark = e.matches; applyLook(); if (S.view === "settings") render(); });
+window.addEventListener("focus", () => { syncSystemAccent(); });
+
 // ---------- 渲染 ----------
 const selected = () => S.devices.find((d) => d.key === S.selKey) ?? null;
 const currentTheme = () => S.themes.find((t) => t.id === store.get("theme")) ?? S.themes[0];
 
 function go(patch) { Object.assign(S, patch); render(); if (pending) setTimeout(flushPending, 0); }
 
+/**
+ * 主页 ↔ 设备页的过渡（View Transitions）。hero 是被点的卡片上的设备图：它放大成设备页的设备图，其余部分淡入淡出。
+ * 过渡期间设备页显示 3D 快照（和卡片上的同一张图），3D 画布先藏着，过渡结束再露出来（画面一样，看不出切换）。
+ * 不支持 View Transitions 或系统要求减少动态效果时直接切换。
+ */
+function transition(patch, hero = null) {
+  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return go(patch);
+  const html = document.documentElement;
+  if (hero) { hero.style.viewTransitionName = "dev-hero"; html.classList.add("vt-open"); }
+  transitioning = true;
+  // 过渡本身就是入场动画：新页面不再播自己的入场动画（不能靠 vt-open 去掉，类名一拿掉动画会从头再播一遍）
+  const t = document.startViewTransition(() => { quietEntrance = true; try { go(patch); } finally { quietEntrance = false; } });
+  t.finished.finally(() => { html.classList.remove("vt-open"); transitioning = false; flushPending(); });
+}
+
+/** 详情卡片的开关由布局登记（只改那一页的属性，不重画）；Esc 收起时用。 */
+let panelToggle = null;
+/** 上次画的是哪一页（视图 + 设备）：同一页重画时不播入场动画。 */
+let lastPage = null;
+/** 上次画的灯光页是哪台设备的（不在灯光页是 null）：刚进灯光页时重读键盘颜色。 */
+let lastLightPage = null;
+/** 这次重画是 View Transition 里的新页面：不播入场动画。 */
+let quietEntrance = false;
+
 function render() {
   // 涂色画笔由灯光页的单键编辑器登记；重画前先清掉，离开灯光页后 3D 模型上就不能涂了
   setPainter(null);
+  panelToggle = null;
+  lightEditHooks = null;
   // 详情页的设备不在了（断开超过保留时间），回到主界面
   if (S.view === "device" && !selected()) Object.assign(S, { view: "home", editing: null });
+  // 灯光编辑只属于那一台设备的设备页：离开了（设备断开等）就丢掉
+  if (S.lightEdit && (S.view !== "device" || S.lightEdit.key !== S.selKey)) { S.lightEdit.dispose?.(); Object.assign(S, { lightEdit: null, editing: null }); }
   document.body.dataset.layout = LAYOUT;
   document.body.dataset.view = S.view;
+  const page = `${S.view}:${S.view === "device" ? S.selKey : ""}`;
+  document.body.toggleAttribute("data-still", page === lastPage || quietEntrance);
+  lastPage = page;
+  // 上下浮动（bob，3.2 秒一圈）按页面时间对齐相位：重画后新挂上的元素接着浮，不会跳回起点
+  document.body.style.setProperty("--bob-at", `${-(performance.now() % 3200).toFixed(0)}ms`);
   const ctx = {
     view: S.view, devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
     go, refresh, imageEl: null, loadHistory, pickImage, clearImage, pickModel, clearModel, renameDevice, copyDiagnostics: api.inApp ? copyDiagnostics : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
-    open: (d) => { go({ view: "device", selKey: d.key, section: "overview", editing: null }); window.scrollTo(0, 0); },
-    back: () => go({ view: "home", editing: null }),
+    // 从主页点进设备页：详情卡片收起、3D 回到默认角度（和卡片上的快照对上）
+    open: (d, hero) => { reset3dView(); transition({ view: "device", selKey: d.key, section: "overview", editing: null, panel: false }, hero); },
+    back: () => leaveLightEdit() || transition({ view: "home", editing: null }),
+    panelOpen: S.panel,
+    setPanel: (on) => { S.panel = on; },
+    registerPanel: (fn) => { panelToggle = fn; },
+    // 灯光编辑：lightEdit 是正在编辑的会话；布局登记 enter / exit（滑出 / 收起编辑区），mountLightEditor 造编辑区
+    lightEdit: S.lightEdit,
+    startLightEdit,
+    registerLightEdit: (hooks) => { lightEditHooks = hooks; },
+    mountLightEditor: (d) => lightEditor(d, S.lightEdit, lightIO(d), {
+      palette: palette(currentTheme() ?? {}),
+      preview: updateImages,
+      close: endLightEdit,
+      commit: (dev, cur) => store.patchMap("lights", dev.key, { effect: cur.effect, color: cur.color, period: cur.period, bright: cur.bright, slot: cur.slot }),
+    }),
+    // 设置页记住是从哪一页进来的，返回时回到那里
+    openSettings: () => leaveLightEdit() || go({ view: "settings", backTo: S.view === "settings" ? S.backTo : S.view, editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
   };
@@ -326,45 +410,74 @@ function render() {
   const scroll = root.querySelector("[data-part=panel]")?.scrollTop;
   root.replaceChildren();
   try {
-    select.render(root, ctx);
+    if (S.view === "settings") renderSettings(root, settingsProps());
+    else select.render(root, ctx);
   } catch (e) {
     // 画界面时出错：把原因显示出来，不留一整页空白
     console.error(e);
     root.replaceChildren(Object.assign(document.createElement("pre"), { className: "render-error", textContent: `界面出错：${e?.stack ?? e}` }));
   }
   if (scroll) { const p = root.querySelector("[data-part=panel]"); if (p) p.scrollTop = scroll; }
-  // 详情页的键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色
-  const sd = selected();
-  if (S.view === "device" && sd?.lighting?.effect === "custom" && sd.lighting.live && !sd.lighting.loaded?.has(sd.lighting.slot)) actions.loadKeys();
-  // 外观（主题等全局设置）只在主界面出现
-  drawPicker({
-    visible: S.view === "home", themes: S.themes, theme: currentTheme()?.id, errors: S.themeErrors, deviceProblems: S.deviceProblems,
-    demo: demoOn(), inApp: api.inApp,
-    onTheme: (id) => { store.set("theme", id); applyTheme(currentTheme()); render(); },
-    onDemo: (on) => { store.set("demo", on); refresh(); },
+  // 键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色。
+  // 主页上也读：卡片上的 3D 快照要画出键盘上的颜色，点进设备页时快照和 3D 模型才对得上
+  const unread = (d) => d?.lighting?.effect === "custom" && d.lighting.live && !d.lighting.loaded?.has(d.lighting.slot);
+  // 每次进灯光页重新读一次键盘上的颜色（可能被别的软件改过）
+  const d = selected();
+  const lightPage = S.view === "device" && S.section === "lighting" && !S.lightEdit ? d?.key : null;
+  if (lightPage && lightPage !== lastLightPage && d.lighting?.live && d.lighting.effect === "custom") d.lighting.loaded.delete(d.lighting.slot);
+  // 套名在灯光页的摘要里也要显示：没读过就读一次，读到名字再重画
+  if (lightPage && lightPage !== lastLightPage && (d.lighting?.live || (d.demo && d.lighting?.pictures)) && !schemes.hasSlotNames(d.key)) {
+    schemes.slotNames(!api.inApp || !!d.demo, d.key).then((n) => { if (n.some(Boolean) && !S.lightEdit) render(); }).catch(() => {});
+  }
+  lastLightPage = lightPage;
+  if (S.view === "device") { if (unread(d)) actions.loadKeys(); }
+  else if (S.view === "home") S.devices.filter(unread).forEach((d) => actions.loadKeys(d, { quiet: true }));
+}
+
+/** 设置页要的数据和回调。 */
+function settingsProps() {
+  const t = currentTheme() ?? {};
+  return {
+    inApp: api.inApp,
+    appearance: store.get("appearance"),
+    themeAccent: t.tokens?.accent ?? "#e98fb4",
+    // 「跟随 Windows 强调色」只在读得到系统强调色时出现
+    systemAccent: system.accent,
+    wantsDarkButLight: S.wantsDarkButLight,
+    onMode: (mode) => setAppearance({ mode }),
+    onAccent: (accent) => setAppearance({ accent }),
     display: store.get("display"), autoRotate: store.get("autoRotate"),
     onDisplay: (mode) => { store.set("display", mode); applyDisplay(); render(); },
     onAutoRotate: (on) => { store.set("autoRotate", on); applyDisplay(); render(); },
-    onOpenDir: () => api.openThemesDir().catch((e) => toast(`打不开主题文件夹：${e}`, true)),
-    alert: S.settings.low_battery_alert, onAlert: setAlert, onCopyDiagnostics: copyDiagnostics,
+    alert: S.settings.low_battery_alert, onAlert: setAlert,
+    deviceProblems: S.deviceProblems, onCopyDiagnostics: copyDiagnostics,
     onOpenDevicesDir: () => api.openDevicesDir().catch((e) => toast(`打不开设备数据文件夹：${e}`, true)),
+    demo: demoOn(), onDemo: (on) => { store.set("demo", on); refresh(); },
+    themes: S.themes, theme: t.id, errors: S.themeErrors,
+    onTheme: (id) => { store.set("theme", id); applyLook(); render(); },
+    onOpenDir: () => api.openThemesDir().catch((e) => toast(`打不开主题文件夹：${e}`, true)),
     onReload: reloadThemes,
-  });
+    onBack: () => go({ view: S.backTo === "device" && selected() ? "device" : "home" }),
+  };
 }
 
 async function reloadThemes() {
   const { themes, errors } = await loadThemes();
   S.themes = themes; S.themeErrors = errors;
-  applyTheme(currentTheme());
+  applyLook();
   render();
-  if (errors.length) toast(`${errors.length} 个主题没能加载，详情见「外观」`, true);
+  if (errors.length) toast(`${errors.length} 个主题包没能加载，详情见「设置 → 主题包」`, true);
 }
 
 window.addEventListener("keydown", (e) => {
   if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
   if (e.key === "Escape") {
+    if (leaveLightEdit()) return;
     if (S.editing) go({ editing: null });
-    else if (S.view === "device") go({ view: "home" });
+    else if (S.view === "settings") settingsProps().onBack();
+    // 设备页：先收起详情卡片，再按一次回主页
+    else if (S.view === "device" && S.panel && panelToggle) panelToggle(false);
+    else if (S.view === "device") transition({ view: "home" });
   }
 });
 
@@ -373,6 +486,7 @@ window.addEventListener("keydown", (e) => {
   mountTitlebar().catch((e) => console.warn("标题栏加载失败：", e));
   S.host = await api.hostOs();
   S.settings = await api.getSettings().catch(() => S.settings);
+  system.accent = await api.systemAccent().catch(() => null);
   await loadImages();
   await reloadThemes();
   api.onDevices(onBackend);

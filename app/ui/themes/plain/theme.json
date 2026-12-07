@@ -17,5 +17,12 @@
     "font": "-apple-system, \"PingFang SC\", \"Microsoft YaHei UI\", \"Segoe UI\", sans-serif",
     "displayFont": "-apple-system, \"PingFang SC\", \"Segoe UI\", sans-serif",
     "radius": 12
+  },
+  "darkTokens": {
+    "paper": "#16181c",
+    "ink": "#e8eaed",
+    "muted": "#9aa0a6",
+    "line": "#2c3036",
+    "panel": "#1f2227"
   }
 }

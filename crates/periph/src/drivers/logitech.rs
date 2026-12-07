@@ -20,6 +20,8 @@ struct Slot {
     kind: Option<Kind>,
     features: HashMap<u16, u8>,
     zones: Option<Vec<LedZone>>,
+    /// 设备说能不能读当前灯效（0x8070 getInfo 的扩展能力）；还没问过是 None
+    led_readable: Option<bool>,
     /// 上一轮没回应：这一轮只短试一下（myfinder 的做法），免得每轮白等 2 秒。
     asleep: bool,
     last: Option<DeviceInfo>,
@@ -190,6 +192,12 @@ fn read_slot(
             Err(_) => None, // 临时读不到，下一轮再试
         };
     }
+    // 能读当前灯效的设备每轮读一次；各灯区不一样时（界面只有一个灯效）不报
+    let zones = slot.zones.clone().unwrap_or_default();
+    if slot.led_readable.is_none() && !zones.is_empty() {
+        slot.led_readable = d.led_info().ok().map(|i| i.readable);
+    }
+    let effect = if slot.led_readable == Some(true) { same_effect(&mut d, &zones) } else { None };
     slot.features = d.into_features();
 
     let key = match unit {
@@ -213,13 +221,21 @@ fn read_slot(
         battery,
         dpi,
         rate,
-        zones: slot.zones.clone().unwrap_or_default(),
+        zones,
+        effect,
         eta: None,
         key_lighting: None,
         unverified: Vec::new(),
     };
     slot.last = Some(info.clone());
     Some(info)
+}
+
+/// 每个灯区当前的灯效都一样时返回它；有一个区读不出来或不一样就是 None。
+fn same_effect<T: hidpp::device::Transport>(d: &mut Device<T>, zones: &[LedZone]) -> Option<hidpp::led::Effect> {
+    let mut all = zones.iter().map(|z| d.zone_effect(z).ok().flatten());
+    let first = all.next()??;
+    all.all(|e| e.as_ref() == Some(&first)).then_some(first)
 }
 
 /// 由设备名推出型号 id：小写、去掉品牌前缀、非字母数字换成连字符。

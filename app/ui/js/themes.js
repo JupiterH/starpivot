@@ -2,16 +2,11 @@
 // 主题只能提供数据（theme.json）和样式（theme.css）+ 包内图片，不执行任何脚本。
 import * as api from "./api.js";
 import { setThemeImages } from "./images.js";
+import { resolveAppearance } from "./appearance.js";
 
 export const API_VERSION = 1;
 // 内置只有「素白」。原来的「拼贴」（band）已删除，存过它的偏好会自动回到第一个主题。
 const BUILTIN = ["plain"];
-
-/** 清单里的 tokens → CSS 变量名。 */
-const TOKEN_VARS = {
-  paper: "--paper", ink: "--ink", muted: "--muted", line: "--line", panel: "--panel", accent: "--accent",
-  font: "--font", displayFont: "--display",
-};
 
 function validate(m) {
   if (!m || m.apiVersion !== API_VERSION) throw new Error(`apiVersion 应为 ${API_VERSION}`);
@@ -54,22 +49,27 @@ export async function loadThemes() {
   return { themes, errors };
 }
 
-/** 应用主题：写 CSS 变量、换样式表、换设备图。 */
-export function applyTheme(t) {
+/**
+ * 套用外观：按外观设置、系统状态和主题包算出颜色变量（appearance.js），写到页面上，换主题包的样式表和设备图。
+ * 返回这次的结果：scheme 是实际用的浅色 / 深色（主题包没写深色配色时，选深色也是浅色）。
+ */
+export function applyAppearance(t, prefs, system) {
   const root = document.documentElement;
-  // 先清掉上一个主题写的变量
+  const { scheme, vars } = resolveAppearance(prefs, system, t);
+  // 先清掉上一次写的变量
   for (const name of [...root.style]) if (name.startsWith("--")) root.style.removeProperty(name);
-  const tk = t.tokens ?? {};
-  for (const [k, v] of Object.entries(TOKEN_VARS)) if (typeof tk[k] === "string") root.style.setProperty(v, tk[k]);
-  if (typeof tk.radius === "number") root.style.setProperty("--radius", tk.radius + "px");
-  (tk.palette ?? []).slice(0, 8).forEach((c, i) => root.style.setProperty(`--palette-${i + 1}`, c));
+  for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+  root.style.colorScheme = scheme; // 滚动条、输入框等系统控件跟着深浅色
+  root.dataset.scheme = scheme;
 
-  document.getElementById("theme-css")?.remove();
-  if (t.cssHref) document.head.append(Object.assign(document.createElement("link"), { id: "theme-css", rel: "stylesheet", href: t.cssHref }));
-  else if (t.cssText) document.head.append(Object.assign(document.createElement("style"), { id: "theme-css", textContent: t.cssText }));
-
-  document.body.dataset.theme = t.id;
+  if (document.body.dataset.theme !== t.id) {
+    document.getElementById("theme-css")?.remove();
+    if (t.cssHref) document.head.append(Object.assign(document.createElement("link"), { id: "theme-css", rel: "stylesheet", href: t.cssHref }));
+    else if (t.cssText) document.head.append(Object.assign(document.createElement("style"), { id: "theme-css", textContent: t.cssText }));
+    document.body.dataset.theme = t.id;
+  }
   setThemeImages(t.images);
+  return { scheme };
 }
 
 /** 主题的配色（给灯光取色、设备代表色用）。 */

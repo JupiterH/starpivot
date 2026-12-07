@@ -30,6 +30,10 @@ jobs:
       - name: 前端 JS 语法
         shell: bash
         run: for f in app/ui/js/*.js app/ui/js/*/*.js; do node --check "$f"; done
+      - name: 前端测试
+        shell: bash
+        working-directory: app
+        run: node --test tests/*.test.js
 
   macos:
     name: macOS

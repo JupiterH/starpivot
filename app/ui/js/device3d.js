@@ -24,15 +24,12 @@ const BASE_FOV = 30;
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const css = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 
-function createViewer() {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "low-power" });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.domElement.className = "dev-3d-canvas";
-
+/** 场景：环境光照、主光、轮廓光、底部补光（跟着灯效）和贴地的影子。主查看器和离屏快照共用同一套。 */
+function buildScene(renderer) {
   const scene = new THREE.Scene();
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
   scene.environmentIntensity = 0.55;
   const key = new THREE.DirectionalLight(0xffffff, 1.6);
   key.position.set(2.5, 4, 3);
@@ -41,6 +38,17 @@ function createViewer() {
   const glowLight = new THREE.PointLight(0xffffff, 0, 6, 1.6);
   glowLight.position.set(0, -0.1, 0);
   scene.add(key, rim, glowLight, new THREE.HemisphereLight(0xffffff, 0x888888, 0.6));
+  const shadow = contactShadow();
+  scene.add(shadow);
+  return { scene, glowLight, shadow };
+}
+
+function createViewer() {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "low-power" });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.domElement.className = "dev-3d-canvas";
+  const { scene, glowLight, shadow } = buildScene(renderer);
 
   const camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.05, 100);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -51,9 +59,6 @@ function createViewer() {
   controls.minPolarAngle = 0.15;
   controls.maxPolarAngle = Math.PI / 2 + 0.25;
 
-  const shadow = contactShadow();
-  scene.add(shadow);
-
   const v = {
     renderer, scene, camera, controls, glowLight, shadow,
     root: null, glowMats: [], softMats: [], model: null, d: null, container: null, resize: null, innerAspect: 1, layer: null, view: null,
@@ -61,10 +66,37 @@ function createViewer() {
     keycaps: null, paintEl: null,
   };
   setupPainting(v);
+  renderer.domElement.addEventListener("webglcontextlost", () => contextLost(v));
   controls.addEventListener("change", () => { v.dirty = true; kick(); });
   controls.addEventListener("start", () => { v.interacting = true; kick(); });
   controls.addEventListener("end", () => { v.interacting = false; });
   return v;
+}
+
+/**
+ * WebGL 上下文丢了（显卡驱动重置、GPU 进程重启、睡眠唤醒）：画布还在但成了空白，页面上只剩底座和光晕。
+ * 不等浏览器恢复：恢复后 three.js 不会重画环境贴图，模型发黑；有时也根本不恢复。
+ * 直接扔掉这个渲染器，先露出 2D 图，过一会儿用新的渲染器把同一台设备重新显示出来；新的也建不起来就一直用 2D 图。
+ */
+function contextLost(v) {
+  if (V !== v) return;
+  V = null;
+  const last = v.mounted;
+  last?.container.classList.remove("ready", "instant");
+  v.resize?.disconnect();
+  v.controls.disconnect();
+  v.paintEl?.removeEventListener("pointerdown", v.onPaintDown, true);
+  v.paintEl?.removeEventListener("pointermove", v.onPaintHover);
+  v.renderer.domElement.remove();
+  v.renderer.dispose();
+  console.warn("3D 画面的 WebGL 上下文丢了，换一个新的渲染器");
+  if (!last) return;
+  setTimeout(() => {
+    // 这期间换了页面的话，新页面自己会挂上 3D
+    if (V || !last.container.isConnected) return;
+    mount(last.container, v.d, last.modelUrl, { autoRotate: v.autoRotate }).then(() => last.container.classList.add("ready"))
+      .catch((e) => console.warn("3D 没能恢复，继续显示图片：", e));
+  }, 500);
 }
 
 /** 模型下面一块柔和的圆形影子（贴图，不开实时阴影，省 GPU）。 */
@@ -82,10 +114,11 @@ function contactShadow() {
 
 // ---------- 内置模型（单位：1 ≈ 5 厘米） ----------
 
+// 材质颜色用单独的 --model-* 变量（appearance.js），不用界面的墨色、面板色：深色界面里鼠标仍是石墨黑
 function materials() {
-  const body = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--ink", "#2a2930")), roughness: 0.55, metalness: 0.1 });
-  const trim = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--muted", "#7b7781")), roughness: 0.4, metalness: 0.25 });
-  const light = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--panel", "#fffdf8")), roughness: 0.7 });
+  const body = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--model-body", "#2a2930")), roughness: 0.55, metalness: 0.1 });
+  const trim = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--model-trim", "#7b7781")), roughness: 0.4, metalness: 0.25 });
+  const light = new THREE.MeshStandardMaterial({ color: new THREE.Color(css("--model-cap", "#f6f4ef")), roughness: 0.7 });
   const glow = () => new THREE.MeshStandardMaterial({ color: 0x111111, emissive: 0x000000, roughness: 0.3 });
   return { body, trim, light, glow };
 }
@@ -561,7 +594,8 @@ function dispose(obj) {
  */
 function project(v) {
   const c = v.camera;
-  const { W, H, x, y, w, h } = v.view ?? { W: 1, H: 1, x: 0, y: 0, w: 1, h: 1 };
+  const { W, H, ...r } = v.view ?? { W: 1, H: 1, x: 0, y: 0, w: 1, h: 1 };
+  const { x, y, w, h } = followed(v, r);
   const t = Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2));
   const cx = x + w / 2, cy = y + h / 2;
   const Wv = 2 * Math.max(cx, W - cx), Hv = 2 * Math.max(cy, H - cy);
@@ -570,6 +604,25 @@ function project(v) {
   c.setViewOffset(Wv, Hv, Wv / 2 - cx, Hv / 2 - cy, W, H);
   c.updateProjectionMatrix();
 }
+
+/**
+ * 页面用 CSS 的 translate / scale 挪动、缩放设备图所在的那一层（带 data-3d-follow 的祖先）时（设备页展开详情卡片，模型往左收），
+ * 模型跟着走：把同样的平移、缩放套到容器的位置上再投影，画布大小不变。读的是计算样式，CSS 过渡进行中拿到的就是这一帧的值，
+ * 所以模型和页面上的 2D 元素用的是同一条缓动曲线、同一个时长。缩放以那一层的中心为原点（transform-origin 默认值）。
+ */
+function followed(v, r) {
+  const f = v.follow;
+  if (!f?.isConnected || !v.layer) return r;
+  const cs = getComputedStyle(f);
+  const [tx = 0, ty = 0] = cs.translate === "none" ? [] : cs.translate.split(" ").map((x) => parseFloat(x) || 0);
+  const k = cs.scale === "none" ? 1 : parseFloat(cs.scale) || 1;
+  if (!tx && !ty && k === 1) return r;
+  const o = offsetRect(f, v.layer), ox = o.x + o.w / 2, oy = o.y + o.h / 2;
+  return { x: ox + (r.x - ox) * k + tx, y: oy + (r.y - oy) * k + ty, w: r.w * k, h: r.h * k };
+}
+
+/** 设备图正在做 translate / scale 过渡（不算一直在放的上下浮动动画）。 */
+const following = (v) => !!v.follow?.getAnimations?.().some((a) => a.transitionProperty === "translate" || a.transitionProperty === "scale");
 
 /** el 在 layer 里的位置和大小（按排版算，不含 transform：设备图上下浮动、切换时的滑入动画都不影响）。 */
 function offsetRect(el, layer) {
@@ -611,18 +664,19 @@ function relayout(v) {
 }
 
 /**
- * 把相机摆到能完整看到模型的位置，按设备类型选一个好看的角度。
+ * 相机摆在哪儿能完整看到模型（画面宽高比 aspect），按设备类型选一个好看的角度。
  * 按画面宽高比分别算水平、竖直方向需要的距离（模型会自转，水平方向按转一圈扫过的半径算）。
+ * 主查看器和离屏快照用同一个取景，主页卡片上的快照和设备页的 3D 模型才能严丝合缝地接上。
  */
-function frame(v, type) {
-  const box = new THREE.Box3().setFromObject(v.root);
+function poseFor(root, type, aspect) {
+  const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   const rXZ = Math.hypot(size.x, size.z) / 2;
   // 键盘又长又扁，转一圈不好看，也会被迫缩得很小：不自动旋转，按实际大小取景
-  v.spin = type !== "keyboard";
-  const halfW = v.spin ? rXZ : size.x / 2;
-  const halfD = v.spin ? rXZ : size.z / 2;
+  const spin = type !== "keyboard";
+  const halfW = spin ? rXZ : size.x / 2;
+  const halfD = spin ? rXZ : size.z / 2;
   // 鼠标默认从使用者这一侧看（模型前方是 -z，相机在 +z 的后上方）：左右键和滚轮在远端、掌托在近处，
   // 侧键在左边，和手放在鼠标上时看到的一样。相机放在 -z 那侧会前后、左右都反过来。
   // 键盘从正前方高处往下看（约 62°），键帽一排排看得清，不像原来那样斜着看到侧面
@@ -632,26 +686,40 @@ function frame(v, type) {
   dir.normalize();
   const elev = Math.asin(dir.y);
   const vHalf = THREE.MathUtils.degToRad(BASE_FOV / 2);
-  const hHalf = Math.atan(Math.tan(vHalf) * v.innerAspect);
+  const hHalf = Math.atan(Math.tan(vHalf) * aspect);
   const halfH = halfD * Math.sin(elev) + (size.y / 2) * Math.cos(elev);
   const dist = Math.max(halfW / Math.tan(hHalf), halfH / Math.tan(vHalf)) * 1.05 + halfD * 0.35;
-  v.camera.position.copy(center).addScaledVector(dir, dist);
-  v.controls.target.copy(center);
-  v.controls.minDistance = dist * 0.6;
-  v.controls.maxDistance = dist * 1.8;
-  v.camera.near = dist / 50;
-  v.camera.far = dist * 10;
+  return { box, center, size, rXZ, spin, dist, position: center.clone().addScaledVector(dir, dist) };
+}
+
+/** 影子和底部补光放到模型下面。 */
+function placeShadow(stage, p) {
+  // 影子：会自转的设备用圆影（转到哪个角度都在身下）；键盘按自己的长宽画扁椭圆影，
+  // 圆影比键盘宽出一大截，俯视时会在键盘上下各露出一片灰。
+  if (!p.spin) stage.shadow.scale.set(p.size.x * 1.12, p.size.z * 1.6, 1); // 平面的局部 y 对应世界的 z
+  else stage.shadow.scale.setScalar(p.rXZ * 1.6);
+  stage.shadow.position.set(p.center.x, p.box.min.y - 0.005, p.center.z);
+  // 底部补光放在模型下面远一点：太近会在底面打出一个小亮斑
+  stage.glowLight.position.set(p.center.x, p.box.min.y - 0.35, p.center.z);
+}
+
+/** 影子按视线高低淡入淡出：从上往下看最明显，越平越淡，接近平视就隐藏（场景里没有地面，平视时影子是一条悬空的灰带）。 */
+const shadowOpacity = (elev) => smooth(0.12, 0.55, elev);
+
+/** 主查看器取景：相机回到默认角度（正面）。 */
+function frame(v, type) {
+  const p = poseFor(v.root, type, v.innerAspect);
+  v.spin = p.spin;
+  v.camera.position.copy(p.position);
+  v.controls.target.copy(p.center);
+  v.controls.minDistance = p.dist * 0.6;
+  v.controls.maxDistance = p.dist * 1.8;
+  v.camera.near = p.dist / 50;
+  v.camera.far = p.dist * 10;
   project(v);
   v.controls.update();
   v.turn0 = v.controls.getAzimuthalAngle(); // 取景后的朝向算作转盘的 0°
-  // 影子：会自转的设备用圆影（转到哪个角度都在身下）；键盘按自己的长宽画扁椭圆影，
-  // 圆影比键盘宽出一大截，俯视时会在键盘上下各露出一片灰。（键盘原来限制拖动角度，怕转偏被画布裁掉；
-  // 现在画布铺满整页，不用再限制。）
-  if (!v.spin) v.shadow.scale.set(size.x * 1.12, size.z * 1.6, 1); // 平面的局部 y 对应世界的 z
-  else v.shadow.scale.setScalar(rXZ * 1.6);
-  v.shadow.position.set(center.x, box.min.y - 0.005, center.z);
-  // 底部补光放在模型下面远一点：太近会在底面打出一个小亮斑
-  v.glowLight.position.set(center.x, box.min.y - 0.35, center.z);
+  placeShadow(v, p);
 }
 
 // ---------- 灯光联动 ----------
@@ -784,19 +852,21 @@ function loop(t) {
   const dt = v.prevT ? Math.min((t - v.prevT) / 1000, 0.1) : 0; // 秒；切回窗口时不会一下转一大截
   v.prevT = t;
   const moving = v.controls.update(dt); // 阻尼、自动旋转时返回 true
-  // 影子按视线高低淡入淡出：从上往下看最明显，越平越淡，接近平视就隐藏（场景里没有地面，平视时影子是一条悬空的灰带）
-  const elev = Math.PI / 2 - v.controls.getPolarAngle();
-  v.shadow.material.opacity = smooth(0.12, 0.55, elev);
+  v.shadow.material.opacity = shadowOpacity(Math.PI / 2 - v.controls.getPolarAngle());
   publishTurn(v);
   const anim = animatedLight(v.d);
-  // 最多 30 帧/秒，够平滑也省电
+  // 跟着页面挪动时每帧重新投影、每帧都画（和 CSS 过渡同步）；过渡刚结束的那一帧也按最终位置再投影一次
+  const follow = following(v);
+  if (follow || v.wasFollowing) { project(v); v.dirty = true; }
+  v.wasFollowing = follow;
+  // 平时最多 30 帧/秒，够平滑也省电
   if (t - v.lastFrame >= 33 || v.dirty) {
     applyLighting(v, t);
     v.renderer.render(v.scene, v.camera);
     v.lastFrame = t;
     v.dirty = false;
   }
-  if (moving || anim || v.interacting || v.controls.autoRotate) requestAnimationFrame(loop);
+  if (moving || anim || follow || v.interacting || v.controls.autoRotate) requestAnimationFrame(loop);
   else { v.running = false; v.prevT = 0; }
 }
 
@@ -831,20 +901,28 @@ export function invalidate() {
   if (V) { V.dirty = true; kick(); }
 }
 
+/** 模型的身份：设备、类型、键位、自选模型、外壳颜色都一样，就是同一个模型，不用重建。 */
+const modelId = (d, modelUrl) => `${d.key}|${d.type}|${d.lighting?.layout ?? ""}|${d.lighting?.matrix?.length ?? 0}|${modelUrl ?? "builtin"}|${css("--model-body", "")}`;
+
 /**
  * 在 container 里显示设备 d。modelUrl 是用户自选的 .glb（没有就用内置模型）。
- * 返回 Promise，模型加载失败时 reject，调用方保留 2D 图片。
+ * reset 为 true 时模型没换也回到默认角度。返回 Promise，模型加载失败时 reject，调用方保留 2D 图片。
  */
-export async function mount(container, d, modelUrl, { autoRotate = false } = {}) {
+export async function mount(container, d, modelUrl, { autoRotate = false, reset = false } = {}) {
+  // 页面已经重画过、这是旧页面的设备图：什么都不做，不能把唯一的画布从新页面挪走。
+  // 启动时第一次加载 three.js 要一会儿，这期间设备陆续到达、页面会重画好几次，每次都排了一个 mount；
+  // three.js 加载完后这些 mount 的执行顺序不一定，旧页面的排在后面就会把画布挪进已经扔掉的页面，
+  // 新页面的设备图却已标成就绪（2D 图隐藏），主设备区域就成了一片空白。
+  if (!container.isConnected) return;
   V ??= createViewer();
   const v = V;
   v.autoRotate = autoRotate;
-  const id = `${d.key}|${d.type}|${d.lighting?.layout ?? ""}|${d.lighting?.matrix?.length ?? 0}|${modelUrl ?? "builtin"}|${css("--ink", "")}`;
+  const id = modelId(d, modelUrl);
   // 快速切换设备时，较早发起、较晚加载完的模型不能盖掉新的
   const seq = (v.seq = (v.seq ?? 0) + 1);
   if (v.model !== id) {
     const built = modelUrl ? await customModel(modelUrl) : builtinModel(d.type, d);
-    if (seq !== v.seq) { dispose(built.group); return; }
+    if (seq !== v.seq || !container.isConnected) { dispose(built.group); return; }
     if (v.root) { v.scene.remove(v.root); dispose(v.root); }
     v.root = built.group;
     v.glowMats = built.glow;
@@ -854,6 +932,8 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
     v.model = id;
     v.type = d.type;
     frame(v, d.type);
+  } else if (reset) {
+    frame(v, d.type); // 从主页点进来：回到默认角度（正面），和卡片上的快照一致
   }
   v.d = d;
   // 把唯一的画布挪进新页面（铺满页面，见文件开头）；拖动由设备图容器接收
@@ -866,9 +946,95 @@ export async function mount(container, d, modelUrl, { autoRotate = false } = {})
     v.controls.connect(container);
   }
   attachPainting(v, container);
+  // 设备图开始挪动（CSS 过渡）时让渲染循环转起来，逐帧跟着走
+  v.follow?.removeEventListener("transitionrun", kick);
+  v.follow = container.closest("[data-3d-follow]");
+  v.follow?.addEventListener("transitionrun", kick);
   v.resize?.disconnect();
   v.resize = new ResizeObserver(() => relayout(v));
   v.resize.observe(v.layer);
   v.resize.observe(container);
+  v.mounted = { container, modelUrl };
   relayout(v);
+}
+
+// ---------- 离屏快照（主页设备卡片上的小图） ----------
+// 用一个单独的、不上屏的渲染器，按设备页同样的取景和灯光画一张图，存成 data URL，按模型和灯光缓存。
+// 不碰主查看器那块唯一的画布。闲置一会儿就释放这个渲染器（下次要画再建）。
+
+/** 快照（也就是设备页设备图）的宽高比：键盘 8:3，其余 4:3（和 layout-select.css 的 .sel-figure 一致）。 */
+export const snapshotAspect = (d) => (d.type === "keyboard" ? 8 / 3 : 4 / 3);
+
+const snaps = new Map();   // 缓存键 → Promise<data URL>
+const snapDone = new Map(); // 缓存键 → data URL（已经画好的，给同步取用）
+let snapR = null, snapIdle = 0, snapChain = Promise.resolve();
+
+/** 灯光的签名：灯效、颜色、亮度、自定义灯色那一套的每键颜色、在不在线，任何一样变了快照就要重画。 */
+function lightSig(d) {
+  const L = d.lighting;
+  if (!L?.effects) return `${d.online !== false}`;
+  const pic = L.effect === "custom" ? JSON.stringify(L.pictures?.[L.slot] ?? {}) : "";
+  return `${d.online !== false}|${L.effect}|${L.color}|${L.bright}|${L.slot ?? ""}|${pic}|${L.effect === "custom" ? css("--accent", "") : ""}`;
+}
+const snapKey = (d, modelUrl) => `${modelId(d, modelUrl)}#${lightSig(d)}`;
+
+function snapRenderer() {
+  clearTimeout(snapIdle);
+  snapIdle = setTimeout(() => {
+    if (!snapR) return;
+    snapR.stage.scene.environment?.dispose();
+    snapR.renderer.dispose();
+    snapR.renderer.forceContextLoss();
+    snapR = null;
+  }, 8000);
+  if (snapR) return snapR;
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: "low-power" });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.domElement.addEventListener("webglcontextlost", () => { if (snapR?.renderer === renderer) snapR = null; });
+  snapR = { renderer, stage: buildScene(renderer) };
+  return snapR;
+}
+
+async function drawSnapshot(d, modelUrl) {
+  const built = modelUrl ? await customModel(modelUrl) : builtinModel(d.type, d);
+  try {
+    const { renderer, stage } = snapRenderer();
+    const aspect = snapshotAspect(d);
+    const W = d.type === "keyboard" ? 1080 : 720, H = Math.round(W / aspect);
+    renderer.setSize(W, H, false);
+    stage.scene.add(built.group);
+    const p = poseFor(built.group, d.type, aspect);
+    const cam = new THREE.PerspectiveCamera(BASE_FOV, aspect, p.dist / 50, p.dist * 10);
+    cam.position.copy(p.position);
+    cam.lookAt(p.center);
+    placeShadow(stage, p);
+    stage.shadow.material.opacity = shadowOpacity(Math.asin(p.position.clone().sub(p.center).normalize().y));
+    // 呼吸灯取最亮的那一刻
+    applyLighting({ d, glowMats: built.glow, softMats: built.soft ?? [], keycaps: built.keycaps ?? null, glowLight: stage.glowLight }, (d.lighting?.period ?? 4000) / 2);
+    renderer.render(stage.scene, cam);
+    stage.scene.remove(built.group);
+    return renderer.domElement.toDataURL("image/webp", 0.92);
+  } finally {
+    dispose(built.group);
+  }
+}
+
+/** 已经画好的快照（没有就是 null，不等）。 */
+export function snapshotCached(d, modelUrl) {
+  return snapDone.get(snapKey(d, modelUrl)) ?? null;
+}
+
+/** 设备 d 的快照（data URL），和设备页默认角度看到的 3D 模型一样。同一个模型、同样的灯光只画一次。 */
+export function snapshot(d, modelUrl) {
+  const k = snapKey(d, modelUrl);
+  let p = snaps.get(k);
+  if (!p) {
+    p = snapChain.then(() => drawSnapshot(d, modelUrl));
+    snapChain = p.catch(() => {});
+    p.then((url) => snapDone.set(k, url), () => snaps.delete(k)); // 画失败了下次再试
+    snaps.set(k, p);
+    // 只留最近的几十张（改灯光会不断产生新的）
+    if (snaps.size > 40) { const old = snaps.keys().next().value; snaps.delete(old); snapDone.delete(old); }
+  }
+  return p;
 }

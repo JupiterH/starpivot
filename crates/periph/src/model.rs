@@ -81,6 +81,8 @@ pub struct DeviceInfo {
     pub dpi: Option<Dpi>,
     pub rate: Option<Rate>,
     pub zones: Vec<LedZone>,
+    /// 设备当前的灯效（读得回来时）。读不回的设备是 None，界面显示星枢上次设的灯效，并注明「上次由星枢设置」。
+    pub effect: Option<Effect>,
     /// 剩余时间（或充满时间）估算，由 Hub 按电量历史填写；数据不够时为空。
     pub eta: Option<crate::history::Estimate>,
     /// 键盘的单键灯光（自定义灯色）；不支持的设备为空。
@@ -136,6 +138,7 @@ impl DeviceInfo {
             dpi: None,
             rate: None,
             zones: Vec::new(),
+            effect: None,
             eta: None,
             key_lighting: None,
             unverified: Vec::new(),
