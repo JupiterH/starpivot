@@ -134,6 +134,22 @@ export function etaText(d) {
   return `预计还能用约 ${span}${e.current ? "" : "（按过去几天的平均速度）"}`;
 }
 
+/**
+ * 主页设备卡片上的状态行：{ state: "offline" | "wired" | "charging" | "battery", text }。
+ * 卡片窄，只写一句：离线写多久以前读到的；充电写充满时间；用电池写预计时长（不带括号里的说明）。
+ */
+export function cardStatus(d, now = Date.now() / 1000) {
+  if (d.online === false) {
+    const age = ageText(d, now);
+    return { state: "offline", text: age ? `离线 · ${age}` : "离线" };
+  }
+  if (!d.battery) return { state: "wired", text: "有线连接" };
+  const eta = etaText(d)?.replace(/（.*）$/, "");
+  if (d.battery.charging) return { state: "charging", text: eta ? `充电中 · ${eta}` : "充电中" };
+  if (d.battery.full) return { state: "battery", text: "已充满" };
+  return { state: "battery", text: eta ?? "续航收集数据中" };
+}
+
 /** 还没有估算时的说明（数据不够、不硬猜）：[短句, 补充说明]；不需要说明时（充满、离线、没有电量）返回 null。 */
 export function etaPendingText(d) {
   const b = d.battery;

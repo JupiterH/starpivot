@@ -7,16 +7,17 @@ import { fromBackend, effectOf, pictureOf } from "./model.js";
 import { setPainter } from "./paint.js";
 import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyAppearance, palette } from "./themes.js";
-import { setCustomImages, setCustomModels, setDisplay, refresh3d } from "./images.js";
+import { setCustomImages, setCustomModels, setDisplay, refresh3d, reset3dView } from "./images.js";
 import { renderSettings } from "./settings.js";
 import { mountTitlebar } from "./titlebar.js";
 import * as select from "./layouts/select.js";
 
 // 只有「展台」一种布局，不提供切换。body[data-layout=select] 仍然写上，主题 CSS 依赖它；
-// body[data-view] 是 home（主界面）、device（详情页）或 settings（设置页）。
+// body[data-view] 是 home（主页）、device（设备页）或 settings（设置页）。
 const LAYOUT = "select";
 
-const S = { view: "home", backTo: "home", wantsDarkButLight: false, devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
+// panel：设备页的详情卡片是否展开（从主页点进设备页时收起，切换设备、进出设置页时保持）
+const S = { view: "home", backTo: "home", panel: false, wantsDarkButLight: false, devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
   settings: { low_battery_alert: 20, names: {} }, images: {}, models: {} };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
@@ -45,7 +46,9 @@ async function refresh() {
 let pointerDown = false;
 window.addEventListener("pointerdown", () => (pointerDown = true), true);
 const TEXT_FIELDS = "#root input:not([type]), #root input[type=text], #root input[type=search], #root textarea";
-const busy = () => pointerDown || S.editing || !!document.activeElement?.closest?.(TEXT_FIELDS);
+// 页面过渡（主页 ↔ 设备页）进行中也先不重画，免得过渡里的新页面被换掉
+let transitioning = false;
+const busy = () => pointerDown || transitioning || S.editing || !!document.activeElement?.closest?.(TEXT_FIELDS);
 
 /** 后台刷新推来的新数据。用户正在操作时先存着，等松手或离开输入框再更新，不打断设置。 */
 let pending = null;
@@ -148,15 +151,15 @@ const actions = {
       keyChain.set(d.key, next);
     });
   },
-  /** 编辑器要显示的这一套还没读过：从键盘读（键盘正在用这一套时）。 */
-  loadKeys() {
-    const d = selected();
+  /** 编辑器要显示的这一套还没读过：从键盘读（键盘正在用这一套时）。quiet：读失败只记日志不弹提示（主页上预读时）。 */
+  loadKeys(d = selected(), { quiet = false } = {}) {
     if (!d?.lighting?.live || switching.has(d.key)) return;
     // 读失败了 10 秒内不再试，免得每次重画都弹一次错
     const tag = `${d.key}#${d.lighting.slot}`;
     if (Date.now() - (lastKeyTry.get(tag) ?? 0) < 10000) return;
     lastKeyTry.set(tag, Date.now());
-    debounce("loadkeys:" + d.key, 50, () => loadKeyColors(d, d.lighting.slot).catch((e) => toast(`读键盘灯色失败：${e}`, true)));
+    debounce("loadkeys:" + d.key, 50, () => loadKeyColors(d, d.lighting.slot)
+      .catch((e) => (quiet ? console.warn("读键盘灯色失败：", e) : toast(`读键盘灯色失败：${e}`, true))));
   },
   /** 用星枢第一次改动前的备份，把当前这一套恢复成原来的颜色。 */
   restoreKeys() {
@@ -336,20 +339,52 @@ const currentTheme = () => S.themes.find((t) => t.id === store.get("theme")) ?? 
 
 function go(patch) { Object.assign(S, patch); render(); if (pending) setTimeout(flushPending, 0); }
 
+/**
+ * 主页 ↔ 设备页的过渡（View Transitions）。hero 是被点的卡片上的设备图：它放大成设备页的设备图，其余部分淡入淡出。
+ * 过渡期间设备页显示 3D 快照（和卡片上的同一张图），3D 画布先藏着，过渡结束再露出来（画面一样，看不出切换）。
+ * 不支持 View Transitions 或系统要求减少动态效果时直接切换。
+ */
+function transition(patch, hero = null) {
+  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return go(patch);
+  const html = document.documentElement;
+  if (hero) { hero.style.viewTransitionName = "dev-hero"; html.classList.add("vt-open"); }
+  transitioning = true;
+  // 过渡本身就是入场动画：新页面不再播自己的入场动画（不能靠 vt-open 去掉，类名一拿掉动画会从头再播一遍）
+  const t = document.startViewTransition(() => { quietEntrance = true; try { go(patch); } finally { quietEntrance = false; } });
+  t.finished.finally(() => { html.classList.remove("vt-open"); transitioning = false; flushPending(); });
+}
+
+/** 详情卡片的开关由布局登记（只改那一页的属性，不重画）；Esc 收起时用。 */
+let panelToggle = null;
+/** 上次画的是哪一页（视图 + 设备）：同一页重画时不播入场动画。 */
+let lastPage = null;
+/** 这次重画是 View Transition 里的新页面：不播入场动画。 */
+let quietEntrance = false;
+
 function render() {
   // 涂色画笔由灯光页的单键编辑器登记；重画前先清掉，离开灯光页后 3D 模型上就不能涂了
   setPainter(null);
+  panelToggle = null;
   // 详情页的设备不在了（断开超过保留时间），回到主界面
   if (S.view === "device" && !selected()) Object.assign(S, { view: "home", editing: null });
   document.body.dataset.layout = LAYOUT;
   document.body.dataset.view = S.view;
+  const page = `${S.view}:${S.view === "device" ? S.selKey : ""}`;
+  document.body.toggleAttribute("data-still", page === lastPage || quietEntrance);
+  lastPage = page;
+  // 上下浮动（bob，3.2 秒一圈）按页面时间对齐相位：重画后新挂上的元素接着浮，不会跳回起点
+  document.body.style.setProperty("--bob-at", `${-(performance.now() % 3200).toFixed(0)}ms`);
   const ctx = {
     view: S.view, devices: S.devices, selected: selected(), section: S.section, editing: S.editing, host: S.host,
     palette: palette(currentTheme() ?? {}), widgets: W, sections: W.sections,
     go, refresh, imageEl: null, loadHistory, pickImage, clearImage, pickModel, clearModel, renameDevice, copyDiagnostics: api.inApp ? copyDiagnostics : null,
     select: (d) => go({ selKey: d?.key ?? null, section: "overview", editing: null }),
-    open: (d) => { go({ view: "device", selKey: d.key, section: "overview", editing: null }); window.scrollTo(0, 0); },
-    back: () => go({ view: "home", editing: null }),
+    // 从主页点进设备页：详情卡片收起、3D 回到默认角度（和卡片上的快照对上）
+    open: (d, hero) => { reset3dView(); transition({ view: "device", selKey: d.key, section: "overview", editing: null, panel: false }, hero); },
+    back: () => transition({ view: "home", editing: null }),
+    panelOpen: S.panel,
+    setPanel: (on) => { S.panel = on; },
+    registerPanel: (fn) => { panelToggle = fn; },
     // 设置页记住是从哪一页进来的，返回时回到那里
     openSettings: () => go({ view: "settings", backTo: S.view === "settings" ? S.backTo : S.view, editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
@@ -367,9 +402,11 @@ function render() {
     root.replaceChildren(Object.assign(document.createElement("pre"), { className: "render-error", textContent: `界面出错：${e?.stack ?? e}` }));
   }
   if (scroll) { const p = root.querySelector("[data-part=panel]"); if (p) p.scrollTop = scroll; }
-  // 详情页的键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色
-  const sd = selected();
-  if (S.view === "device" && sd?.lighting?.effect === "custom" && sd.lighting.live && !sd.lighting.loaded?.has(sd.lighting.slot)) actions.loadKeys();
+  // 键盘正用自定义灯色：不用等打开灯光页，先把这一套颜色读出来，3D 模型一进来就是键盘上的颜色。
+  // 主页上也读：卡片上的 3D 快照要画出键盘上的颜色，点进设备页时快照和 3D 模型才对得上
+  const unread = (d) => d?.lighting?.effect === "custom" && d.lighting.live && !d.lighting.loaded?.has(d.lighting.slot);
+  if (S.view === "device") { if (unread(selected())) actions.loadKeys(); }
+  else if (S.view === "home") S.devices.filter(unread).forEach((d) => actions.loadKeys(d, { quiet: true }));
 }
 
 /** 设置页要的数据和回调。 */
@@ -412,7 +449,9 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (S.editing) go({ editing: null });
     else if (S.view === "settings") settingsProps().onBack();
-    else if (S.view === "device") go({ view: "home" });
+    // 设备页：先收起详情卡片，再按一次回主页
+    else if (S.view === "device" && S.panel && panelToggle) panelToggle(false);
+    else if (S.view === "device") transition({ view: "home" });
   }
 });
 
