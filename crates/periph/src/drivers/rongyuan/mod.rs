@@ -1,5 +1,6 @@
 //! 容源（Rongyuan）方案键盘：认型号、读电量，读写回报率、整体灯效和自定义单键灯色。
 //! 有线和 2.4G 接收器两种连接都支持；同一把键盘不管怎么连，都是同一张卡片（key 按设备 ID 定）。
+//! 同一轮读到两把同型号键盘时，第二把的 key 加上连接位置的短哈希，各自一张卡片、各自的灯色备份（见 [`key_for`]）。
 //!
 //! 分三块：
 //! * `family.rs`：芯片方案（命令号、报文布局、时序），目前只有 yc500，协议细节写在那里；
@@ -47,6 +48,9 @@ pub struct Rongyuan {
     /// (设备 key, 第几套) -> 最近一次读到或写入的整张颜色图。大批量改色时拿它当底，
     /// 不用先经无线读一遍（读一整张要 18 次往返，会和按键抢通道）
     pictures: HashMap<(String, u8), Vec<u8>>,
+    /// 连接位置（序列号，没有就用 HID 路径）-> 上次给它的 key。同型号的两把键盘一直各用各的 key，
+    /// 不会因为其中一把拔掉，另一把就换到它的卡片上
+    places: HashMap<String, String>,
 }
 
 impl Driver for Rongyuan {
@@ -59,6 +63,7 @@ impl Driver for Rongyuan {
         let mut out: Vec<DeviceInfo> = Vec::new();
         // 先有线、再接收器：接收器上的键盘不在线时，要知道有线这边有没有认出键盘
         for pass in [Link::Wired, Link::Dongle] {
+            let mut found: Vec<Found> = Vec::new();
             for info in ctx.api.device_list() {
                 if info.usage_page() != 0xFFFF || info.usage() != 0x0002 {
                     continue;
@@ -70,6 +75,7 @@ impl Driver for Rongyuan {
                     continue;
                 }
                 let Ok(dev) = ctx.api.open_path(info.path()) else { continue };
+                let mut hit = None;
                 for (link, f) in candidates {
                     let conn = Conn { dev: &dev, link, f };
                     if link == Link::Dongle {
@@ -92,13 +98,29 @@ impl Driver for Rongyuan {
                         self.owners.insert(info.path().to_owned(), id);
                         self.claims.push(ids);
                     }
-                    let key = device_key(id);
-                    // 有线和接收器同时读到同一把：用有线那份
-                    if !out.iter().any(|d| d.key == key) {
-                        out.push(self.describe(&conn, m, ids, key, info.path()));
-                    }
+                    hit = Some((link, f, m, id));
                     break;
                 }
+                if let Some((link, f, m, id)) = hit {
+                    let place = place_of(info.serial_number(), info.path());
+                    found.push(Found { dev, link, f, m, ids, id, place, path: info.path().to_owned() });
+                }
+            }
+            // 接收器在键盘插着线时报「不在线」（2026-12-02 / 03 实测），所以同一轮有线和接收器都读到这个 ID，
+            // 是两把同型号键盘，不是同一把：都显示。这一轮这种连接的都认出来以后再统一给 key，
+            // 上次用过的位置先拿回自己的 key，免得按枚举顺序被新插上的同型号抢走。
+            // 有线和接收器之间不这样留：走 2.4G 的那把插上线的一瞬间，接收器如果还报在线，会被当成两把，
+            // 留给接收器的话这把键盘插线后就换了 key（名字、图片、灯色备份都对不上）。所以仍是有线先拿
+            // rongyuan:{id}；代价是两把同型号一把走 2.4G、另一把插线时，有线那把拿走 2.4G 那把的 key
+            let taken: Vec<String> = out.iter().map(|d| d.key.clone()).collect();
+            let wanted: Vec<_> =
+                found.iter().map(|x| (x.id, x.place.as_str(), self.places.get(&x.place).map(String::as_str))).collect();
+            let keys = assign_keys(&wanted, &taken);
+            for (x, key) in found.into_iter().zip(keys) {
+                self.places.insert(x.place, key.clone());
+                let conn = Conn { dev: &x.dev, link: x.link, f: x.f };
+                let d = self.describe(&conn, x.m, x.ids, key, &x.path);
+                out.push(d);
             }
         }
         out
@@ -271,6 +293,11 @@ impl Rongyuan {
                 effects: effects.iter().enumerate().map(|(i, id)| ZoneEffect { index: i as u8, id: *id }).collect(),
             }];
         }
+        // 这个 key 换了连接（有线和 2.4G 之间切换，或者换成了另一把同型号的）：缓存的颜色图可能不是这把的，扔掉，
+        // 下次大批量改色时重新读
+        if self.paths.get(&key).is_some_and(|(p, _, _)| p.as_c_str() != path) {
+            self.pictures.retain(|(k, _), _| *k != key);
+        }
         self.paths.insert(key, (path.to_owned(), conn.link, m));
         d
     }
@@ -314,6 +341,19 @@ fn unverified(m: &Model, link: Link) -> Vec<String> {
 }
 
 /// 一条连到键盘的通道：打开的 HID 设备、连接方式和键盘的方案。
+/// 一轮里认出来、还没给 key 的一把键盘。
+struct Found {
+    dev: HidDevice,
+    link: Link,
+    f: &'static Family,
+    m: &'static Model,
+    ids: (u16, u16),
+    id: u32,
+    /// 连接位置（见 [`place_of`]）
+    place: String,
+    path: CString,
+}
+
 struct Conn<'a> {
     dev: &'a HidDevice,
     link: Link,
@@ -688,6 +728,57 @@ fn device_key(id: u32) -> String {
     format!("rongyuan:{id}")
 }
 
+/// 一个连接的位置：有序列号用序列号，没有就用 HID 路径（插在同一个口上不变）。
+fn place_of(serial: Option<&str>, path: &CStr) -> String {
+    match serial.filter(|s| !s.is_empty()) {
+        Some(s) => format!("sn:{s}"),
+        None => format!("path:{}", path.to_string_lossy()),
+    }
+}
+
+/// 给同一轮、同一种连接认出来的几把键盘一起选 key：`found` 是每把的 (设备 ID, 位置, 这个位置上次用的 key)，
+/// `taken` 是这一轮已经给出去的。上次用过 key 的位置先拿回自己的（没被占的话），新来的再用 [`key_for`] 选，
+/// 所以先插着的那把不会因为枚举顺序把 key 让给新插上的同型号。
+fn assign_keys(found: &[(u32, &str, Option<&str>)], taken: &[String]) -> Vec<String> {
+    let mut taken = taken.to_vec();
+    let mut keys: Vec<Option<String>> = vec![None; found.len()];
+    for (i, (_, _, last)) in found.iter().enumerate() {
+        if let Some(k) = last.filter(|k| !taken.iter().any(|t| t == k)) {
+            taken.push(k.to_string());
+            keys[i] = Some(k.to_string());
+        }
+    }
+    for (i, (id, place, _)) in found.iter().enumerate() {
+        if keys[i].is_none() {
+            let refs: Vec<&str> = taken.iter().map(String::as_str).collect();
+            let k = key_for(*id, place, None, &refs);
+            taken.push(k.clone());
+            keys[i] = Some(k);
+        }
+    }
+    keys.into_iter().flatten().collect()
+}
+
+/// 给这一轮读到的键盘选 key。`last` 是这个位置上次用的 key，`taken` 是这一轮已经给出去的。
+/// * 上次用过、这一轮还没被占：接着用，两把同型号的不会互换卡片；
+/// * 否则用 `rongyuan:{id}`：只有一把时永远是它，改过的名字、图片和灯色备份都不丢；
+/// * 被占了（同一轮第二把）：`rongyuan:{id}#{位置的短哈希}`。
+fn key_for(id: u32, place: &str, last: Option<&str>, taken: &[&str]) -> String {
+    if let Some(last) = last.filter(|k| !taken.contains(k)) {
+        return last.to_string();
+    }
+    let base = device_key(id);
+    if !taken.contains(&base.as_str()) {
+        return base;
+    }
+    let mut key = format!("{base}#{}", crate::model::short_hash(place));
+    // 极少见：哈希也撞了
+    while taken.contains(&key.as_str()) {
+        key.push('+');
+    }
+    key
+}
+
 /// 把命令和参数放进 65 字节的报告（报告 ID 0），校验放在第 `checksum_at` 字节（不含报告 ID）。
 fn frame(payload: &[u8], checksum_at: usize) -> [u8; 65] {
     debug_assert!(payload.len() <= checksum_at && checksum_at < 64);
@@ -866,6 +957,37 @@ mod tests {
         // 取回复：全 0、不带校验
         assert_eq!(&fetch(F)[..9], &[0x00, 0xFC, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(device_key(1021), "rongyuan:1021");
+    }
+
+    #[test]
+    fn two_keyboards_of_one_model_get_their_own_keys() {
+        let (w, d) = (place_of(None, c"\\\\?\\hid#vid_3151&pid_4015"), place_of(Some(""), c"\\\\?\\hid#vid_3151&pid_4011"));
+        assert_ne!(w, d);
+        assert_eq!(place_of(Some("ABC"), c"x"), "sn:ABC");
+        // 只有一把：不管从哪个口来，都是 rongyuan:1021
+        assert_eq!(key_for(1021, &w, None, &[]), "rongyuan:1021");
+        assert_eq!(key_for(1021, &d, Some("rongyuan:1021"), &[]), "rongyuan:1021");
+        // 同一轮两把：第二把加位置的短哈希
+        let second = key_for(1021, &d, Some("rongyuan:1021"), &["rongyuan:1021"]);
+        assert!(second.starts_with("rongyuan:1021#") && second.len() == "rongyuan:1021#".len() + 8);
+        // 第一把拔掉以后，第二把还用自己的 key，不换到第一把的卡片上
+        assert_eq!(key_for(1021, &d, Some(&second), &[]), second);
+        // 第一把插回来，接着用 rongyuan:1021
+        assert_eq!(key_for(1021, &w, Some("rongyuan:1021"), &[&second]), "rongyuan:1021");
+    }
+
+    #[test]
+    fn a_newly_plugged_keyboard_does_not_take_the_key_of_the_one_already_there() {
+        let (a, b) = ("path:a", "path:b");
+        // 只有 a：rongyuan:1021
+        assert_eq!(assign_keys(&[(1021, a, None)], &[]), ["rongyuan:1021"]);
+        // 同型号的 b 新插上，而且枚举时排在 a 前面：a 还是 rongyuan:1021，b 加短哈希
+        let keys = assign_keys(&[(1021, b, None), (1021, a, Some("rongyuan:1021"))], &[]);
+        assert_eq!(keys[1], "rongyuan:1021");
+        assert!(keys[0].starts_with("rongyuan:1021#"));
+        // 前一种连接这一轮已经用了 rongyuan:1021：上次用它的位置只能另选
+        let keys = assign_keys(&[(1021, a, Some("rongyuan:1021"))], &["rongyuan:1021".to_string()]);
+        assert!(keys[0].starts_with("rongyuan:1021#"));
     }
 
     #[test]

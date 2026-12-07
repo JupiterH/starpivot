@@ -255,20 +255,22 @@ impl Hub {
         for (i, d) in self.drivers.iter_mut().enumerate() {
             let found = d.poll(&ctx);
             let claimed = d.claimed_ids();
+            // 这个驱动读到的 VID/PID 等它这一轮全部处理完才算进去：只补漏的驱动只和**前面的**驱动比，
+            // 不和自己比。否则它读到的第二台同型号设备（两个 Xbox 手柄、两只同款有线鼠标）会被当成重复藏掉
+            let mut own_ids: Vec<(u16, u16)> = Vec::new();
             for mut info in found {
                 // 只补漏的驱动：前面的驱动已经读到或认领的同一设备不再重复显示
                 if GAP_FILLERS.contains(&info.driver) && info.vid.zip(info.pid).is_some_and(|id| hid_ids.contains(&id)) {
                     continue;
                 }
-                if let Some(id) = info.vid.zip(info.pid) {
-                    hid_ids.insert(id);
-                }
+                own_ids.extend(info.vid.zip(info.pid));
                 // 两个驱动给出同一个 key 时，后来的加个后缀，不互相覆盖
                 while fresh.iter().any(|(_, f)| f.key == info.key) {
                     info.key.push('+');
                 }
                 fresh.push((i, info));
             }
+            hid_ids.extend(own_ids);
             self.claimed.extend(&claimed);
             hid_ids.extend(claimed);
         }
@@ -454,6 +456,26 @@ mod tests {
             vec![dev("usb", "usb-nj98", Some((0x3151, 0x4015))), dev("usb", "usb-hyperx", Some((0x03F0, 0x0C91)))];
         let keys: Vec<String> = hub(&[&ry, &usb]).hub.poll(false).into_iter().map(|d| d.key).collect();
         assert_eq!(keys, vec!["nj98", "usb-hyperx"]);
+    }
+
+    #[test]
+    fn same_model_twice_from_one_gap_filler_both_show() {
+        // 两个 Xbox 手柄（系统蓝牙）、两只同款有线鼠标（usb）、两套同款 2.4G 键盘（families）：
+        // 只补漏的驱动不和自己读到的去重，每台都显示；和前面的驱动重复的照样跳过
+        let (logi, fam, sys, usb) = (FakeDriver::default(), FakeDriver::default(), FakeDriver::default(), FakeDriver::default());
+        *logi.out.lock().unwrap() = vec![dev("logitech", "logi", Some((0x046D, 0xC08B)))];
+        *fam.out.lock().unwrap() =
+            vec![dev("families", "kb-1", Some((0x3151, 0x4011))), dev("families", "kb-2", Some((0x3151, 0x4011)))];
+        *sys.out.lock().unwrap() =
+            vec![dev("system", "xbox-1", Some((0x045E, 0x0B13))), dev("system", "xbox-2", Some((0x045E, 0x0B13)))];
+        *usb.out.lock().unwrap() = vec![
+            dev("usb", "usb-logi", Some((0x046D, 0xC08B))),
+            dev("usb", "usb-kb", Some((0x3151, 0x4011))),
+            dev("usb", "mouse-1", Some((0x1234, 0x5678))),
+            dev("usb", "mouse-2", Some((0x1234, 0x5678))),
+        ];
+        let keys: Vec<String> = hub(&[&logi, &fam, &sys, &usb]).hub.poll(false).into_iter().map(|d| d.key).collect();
+        assert_eq!(keys, vec!["logi", "kb-1", "kb-2", "xbox-1", "xbox-2", "mouse-1", "mouse-2"]);
     }
 
     #[test]
