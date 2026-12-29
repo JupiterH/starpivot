@@ -223,9 +223,10 @@ export function lighting(d, ctx) {
     cycle: `${(L.period / 1000).toFixed(1)} 秒一圈 · 亮度 ${L.bright}%`,
     custom: `键盘里的「${names[L.slot] || `第 ${L.slot + 1} 套`}」 · 亮度 ${L.customBright ?? 0} 档`,
   }[L.effect] ?? "";
+  const dynamic = ctx.dynamicLighting(d);
   return h("div.stack", { part: "lighting" },
-    ctx.dynamicLighting(d) ? h("div.notice.light-notice", { part: "notice" },
-      h("span", {}, "Windows 动态光效正在管这台设备的灯光，在这里改的可能不生效，或过一会儿被盖掉。想用星枢调灯，先在 Windows 设置里关掉这台设备的动态光效。"),
+    dynamic ? h("div.notice.light-notice", { part: "notice" },
+      h("span", {}, "Windows 动态光效正在管这台设备的灯光，这里改的可能不生效。想用星枢调灯，先在 Windows 设置里关掉它。"),
       h("button.btn.small", { type: "button", part: "button", onclick: ctx.openDynamicLightingSettings }, "打开 Windows 设置")) : null,
     d.note ? h("p.notice", { part: "notice" }, d.note) : null,
     h("div.light-now", {},
@@ -233,7 +234,8 @@ export function lighting(d, ctx) {
       h("div", {}, h("b", {}, EFFECT_NAMES[L.effect] ?? L.effect), h("span.muted", {}, detail)),
       L.fromDevice ? null : h("span.chip.light-origin", { part: "chip", title: "这个设备读不回现在的灯光，这里显示的是星枢上次给它设的" }, "上次由星枢设置")),
     h("button.btn.primary.light-edit", { type: "button", part: "button", onclick: () => ctx.startLightEdit(d) }, "编辑灯光"),
-    h("p.muted", {}, L.effects.includes("custom")
+    // 上面有动态光效提示、或正在问要不要统一时，这句先让位：最小窗口（960×640）里也不出滚动条
+    dynamic || U.asking ? null : h("p.muted", {}, L.effects.includes("custom")
       ? "可以换灯效、逐键涂色、存成方案或写进键盘里的几套。改动先在模型上预览，点「保存」才写进设备。"
       : "改动先在模型上预览，点「保存」才写进设备。"),
     unifiedLight(d, U, ctx));
@@ -259,7 +261,7 @@ function unifiedLight(d, U, ctx) {
       h("input", { type: "checkbox", checked: U.role === "own", onchange: (e) => ctx.setOwnLight(d, e.target.checked) }), "这台单独设置") : null,
     U.asking && !on
       ? h("div.notice.light-notice", { role: "alert" },
-        h("span", {}, `${U.affected.map((x) => x.label).join("、")} 也会换成${name(d.lighting.effect)}。键盘的灯效会存进键盘，里面存的几套自定义颜色不会动。`),
+        h("span", {}, `${U.affected.map((x) => x.label).join("、")} 也会换成${name(d.lighting.effect)}。键盘会存下灯效，自定义颜色不动。`),
         h("button.btn.small", { type: "button", part: "button", onclick: () => ctx.askUnify(null) }, "取消"),
         h("button.btn.small.primary", { type: "button", part: "button", onclick: () => ctx.setUnified(d, true) }, "统一"))
       : h("p.muted", {}, say));
