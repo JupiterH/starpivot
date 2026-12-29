@@ -14,6 +14,7 @@ import * as select from "./layouts/select.js";
 import { lightEditor, startSession } from "./lighteditor.js";
 import * as schemes from "./schemes.js";
 import * as unified from "./unified.js";
+import { hasUpdate, updateBody } from "./update.js";
 
 // 只有「展台」一种布局，不提供切换。body[data-layout=select] 仍然写上，主题 CSS 依赖它；
 // body[data-view] 是 home（主页）、device（设备页）或 settings（设置页）。
@@ -22,7 +23,7 @@ const LAYOUT = "select";
 // panel：设备页的详情卡片是否展开（从主页点进设备页时收起，切换设备、进出设置页时保持）
 // lightEdit：正在编辑灯光时的编辑会话（lighteditor.js），页面重画后接着用
 const S = { view: "home", backTo: "home", panel: false, lightEdit: null, wantsDarkButLight: false, devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], dynamic: [], host: "Mac",
-  settings: { low_battery_alert: 20, names: {} }, images: {}, models: {} };
+  settings: { low_battery_alert: 20, names: {} }, images: {}, models: {}, update: null };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
 
@@ -377,6 +378,25 @@ async function setAlert(threshold) {
   render();
 }
 
+// ---------- 软件更新 ----------
+/** 更新状态变了：只换设置页里那张卡片的内容，不重画整页（下载时每个百分点来一次）。 */
+function onUpdate(status) {
+  if (!status) return;
+  S.update = status;
+  document.body.toggleAttribute("data-update", hasUpdate(status));
+  document.querySelector("[data-part=update]")?.replaceWith(updateBody(updateProps()));
+}
+const updateProps = () => ({
+  status: S.update, prerelease: !!S.settings.prerelease_updates,
+  onCheck: () => api.checkUpdate().catch((e) => toast(`检查更新失败：${e}`, true)),
+  onInstall: () => api.installUpdate().catch((e) => toast(`更新失败：${e}`, true)),
+  onPage: () => api.openUpdatePage().catch((e) => toast(`打不开发布页：${e}`, true)),
+  onPrerelease: (on) => {
+    S.settings.prerelease_updates = on;
+    api.setPrereleaseUpdates(on).catch((e) => { S.settings.prerelease_updates = !on; toast(`保存失败：${e}`, true); render(); });
+  },
+});
+
 // ---------- 外观 ----------
 // 系统此刻的状态：深浅色看 prefers-color-scheme（WebView2 和 macOS 都跟系统走），强调色问后端（读 Windows 注册表）
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
@@ -483,8 +503,7 @@ function render() {
         return after.own[dev.key] && !before.own[dev.key] ? "自定义按键只能用在这台，已改成「这台单独设置」" : null;
       },
     }),
-    // 设置页记住是从哪一页进来的，返回时回到那里
-    openSettings: () => leaveLightEdit() || go({ view: "settings", backTo: S.view === "settings" ? S.backTo : S.view, editing: null }),
+    openSettings,
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
     // 灯光页：Windows 动态光效有没有在管这台、所有设备统一灯光
@@ -526,6 +545,9 @@ function render() {
   else if (S.view === "home") S.devices.filter(unread).forEach((d) => actions.loadKeys(d, { quiet: true }));
 }
 
+/** 打开设置页，记住是从哪一页进来的，返回时回到那里。 */
+const openSettings = () => leaveLightEdit() || go({ view: "settings", backTo: S.view === "settings" ? S.backTo : S.view, editing: null });
+
 /** 设置页要的数据和回调。 */
 function settingsProps() {
   const t = currentTheme() ?? {};
@@ -544,6 +566,7 @@ function settingsProps() {
     alert: S.settings.low_battery_alert, onAlert: setAlert,
     deviceProblems: S.deviceProblems, onCopyDiagnostics: copyDiagnostics,
     onOpenDevicesDir: () => api.openDevicesDir().catch((e) => toast(`打不开设备数据文件夹：${e}`, true)),
+    update: S.update && updateProps(),
     demo: demoOn(), onDemo: (on) => { store.set("demo", on); refresh(); },
     themes: S.themes, theme: t.id, errors: S.themeErrors,
     onTheme: (id) => { store.set("theme", id); applyLook(); render(); },
@@ -582,6 +605,9 @@ window.addEventListener("keydown", (e) => {
   await loadImages();
   await reloadThemes();
   api.onDevices(onBackend);
+  api.onUpdate(onUpdate);
+  api.onOpenSettings(openSettings);
+  onUpdate(await api.updateStatus().catch(() => null));
   await refresh();
   window.__uiLog?.(`启动完成：${S.devices.length} 个设备，主题 ${document.body.dataset.theme}（共 ${S.themes.length} 个${S.themeErrors.length ? `，${S.themeErrors.length} 个加载失败` : ''}）`);
 })().catch((e) => {

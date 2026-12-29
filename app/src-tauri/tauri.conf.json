@@ -32,6 +32,12 @@
       }
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA3NkFDNDBDRkUxMkFDMTAKUldRUXJCTCtETVJxQjJiU0oxWXpyNk16Y002U2IrVC9Ea0hQZGZPcE5zbkpoQllOOUdjNGt1MFkK",
+      "requireSignedVersion": true
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
