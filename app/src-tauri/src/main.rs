@@ -341,6 +341,37 @@ fn delete_scheme(app: AppHandle, id: String) -> Result<(), String> {
     with_schemes(&app, |lib| lib.delete(&id))
 }
 
+/// 把全部方案导出成一个文件，放进系统的「下载」文件夹，并在资源管理器 / 访达里选中它。返回文件的路径。
+#[tauri::command]
+fn export_schemes(app: AppHandle) -> Result<String, String> {
+    let text = with_schemes(&app, |lib| lib.export())?;
+    let dir = app.path().download_dir().map_err(|e| format!("找不到「下载」文件夹：{e}"))?;
+    let path = write_new(&dir, "星枢灯光方案", "json", text.as_bytes()).map_err(|e| format!("文件没写成：{e}"))?;
+    let _ = reveal_file(&path);
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 导入一个导出文件（text 是文件内容）。文件有问题时报错，方案库不动。
+#[tauri::command]
+fn import_schemes(app: AppHandle, text: String) -> Result<periph::schemes::Imported, String> {
+    with_schemes(&app, |lib| lib.import(&text, periph::model::now()))
+}
+
+/// 在 dir 里新建一个文件写进去，同名的文件已经有了就在名字后面加编号，不覆盖。
+fn write_new(dir: &std::path::Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+    for k in 1.. {
+        let name = if k == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({k}).{ext}") };
+        let path = dir.join(name);
+        match std::fs::File::create_new(&path) {
+            Ok(mut f) => return f.write_all(bytes).map(|()| path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("编号用不完")
+}
+
 /// 一台键盘各套自定义灯色的名字（没起名的是 null）。
 #[tauri::command]
 fn slot_names(app: AppHandle, key: String) -> Result<Vec<Option<String>>, String> {
@@ -525,6 +556,44 @@ fn reveal(dir: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+/// 打开文件所在的文件夹并选中它。
+fn reveal_file(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer 自己解析命令行：/select, 后面的路径要带引号，不能让标准库按通常的规则转义
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg("-R").arg(path).spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    reveal(path.parent().unwrap_or(path).to_path_buf())
+}
+
+/// 灯光正由 Windows 动态光效管着的设备（key），灯光页据此提示。只读系统信息，不碰设备。
+#[tauri::command]
+async fn dynamic_lighting(hub: State<'_, HubState>) -> Result<Vec<String>, String> {
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || hub.with(|h| h.dynamic_lighting())).await.map_err(|e| e.to_string())
+}
+
+/// 打开 Windows 设置里的「动态光效」页，开关由用户自己改。
+#[tauri::command]
+fn open_dynamic_lighting_settings() -> Result<(), String> {
+    if cfg!(windows) {
+        reveal("ms-settings:personalization-lighting".into())
+    } else {
+        Err("只有 Windows 有动态光效".into())
+    }
+}
+
 /// 在访达 / 资源管理器里打开主题文件夹。
 #[tauri::command]
 fn open_themes_dir(app: AppHandle) -> Result<(), String> {
@@ -603,6 +672,10 @@ fn main() {
             rename_scheme,
             update_scheme,
             delete_scheme,
+            export_schemes,
+            import_schemes,
+            dynamic_lighting,
+            open_dynamic_lighting_settings,
             slot_names,
             set_slot_name,
             device_data_problems,
@@ -743,7 +816,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::short_name;
+    use super::{short_name, write_new};
+
+    #[test]
+    fn exported_file_never_overwrites_an_existing_one() {
+        let dir = std::env::temp_dir().join(format!("starpivot-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = write_new(&dir, "方案", "json", b"1").unwrap();
+        let b = write_new(&dir, "方案", "json", b"2").unwrap();
+        assert_eq!((a.file_name().unwrap(), b.file_name().unwrap()), ("方案.json".as_ref(), "方案 (2).json".as_ref()));
+        assert_eq!(std::fs::read(&a).unwrap(), b"1");
+        // 文件夹不在：报错，不会一直试下去
+        assert!(write_new(&dir.join("没有这个文件夹"), "方案", "json", b"3").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tray_short_names() {
