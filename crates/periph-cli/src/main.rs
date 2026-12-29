@@ -199,6 +199,9 @@ fn list(h: &mut Hub) {
     for d in devs {
         println!("[{}] {}（{}，{}）{}", d.driver, d.name, d.conn, d.key, if d.online { "" } else { " 离线" });
         println!("    来源：{}", d.source);
+        if let Some(n) = &d.notice {
+            println!("    提示：{}", n.text);
+        }
         match &d.battery {
             Some(b) => println!("    电量：{}", fmt_battery(b)),
             None => println!("    电量：读不到"),

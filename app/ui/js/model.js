@@ -9,6 +9,7 @@
 //   dpi: { current, min, max, step, list } | null,
 //   rate: { current, choices, writable（能不能从这里改） } | null,
 //   lighting: { effects, effect, color, period, bright, ... } | null,
+//   note（概览和灯光页里的说明）, alert（主页卡片状态行上的短提示）,
 //   buttons: [按键名], rumble, sticks, demo }
 import * as store from "./store.js";
 
@@ -96,10 +97,13 @@ export function fromBackend(r, host) {
         fromDevice: !!read || !!r.key_lighting?.active }
       : null,
     buttons: [], // 改键还没实现
-    // 型号有、但这种连接下还没实机验证过写入的功能：只显示读数，在概览和灯光页说明
-    note: r.unverified?.length
+    // 概览和灯光页里的说明：先是需要用户动手的提示（例如「重新插拔接收器」），
+    // 再是型号有、但这种连接下还没实机验证过写入的功能（只显示读数）
+    note: [r.notice?.text, r.unverified?.length
       ? `${r.unverified.join("、")}在当前连接下还没实机验证过修改。为免把错误的设置存进设备，暂时只显示读数、不开放修改。`
-      : null,
+      : null].filter(Boolean).join("") || null,
+    // 有把握的提示在主页卡片的状态行也说一句
+    alert: r.notice?.short ?? null,
     demo: false,
   };
 }
@@ -164,10 +168,11 @@ export function etaText(d) {
 }
 
 /**
- * 主页设备卡片上的状态行：{ state: "offline" | "wired" | "charging" | "battery", text }。
- * 卡片窄，只写一句：离线写多久以前读到的；充电写充满时间；用电池写预计时长（不带括号里的说明）。
+ * 主页设备卡片上的状态行：{ state: "alert" | "offline" | "wired" | "charging" | "battery", text }。
+ * 卡片窄，只写一句：需要用户动手的提示最先（接收器卡住时上次的读数会显示成离线，但键盘其实在线）；离线写多久以前读到的；充电写充满时间；用电池写预计时长（不带括号里的说明）。
  */
 export function cardStatus(d, now = Date.now() / 1000) {
+  if (d.alert) return { state: "alert", text: d.alert };
   if (d.online === false) {
     const age = ageText(d, now);
     return { state: "offline", text: age ? `离线 · ${age}` : "离线" };

@@ -29,13 +29,18 @@ use hidpp::battery::{Battery, ChargeState};
 use hidpp::device::LedZone;
 use hidpp::led::{EFFECT_BREATHE, EFFECT_CYCLE, EFFECT_OFF, EFFECT_STATIC, Effect, ZoneEffect};
 
-use super::{ApplyError, Ctx, Driver};
-use crate::model::{DeviceInfo, KeyColor, KeyLighting, Kind, Rate, Setting};
+use super::{ApplyError, Ctx, Driver, IdNotice};
+use crate::model::{DeviceInfo, KeyColor, KeyLighting, Kind, Notice, Rate, Setting};
 use family::Family;
 use models::{KeyColors, Link, MODELS, Model};
 
 /// 一次改超过这么多个键，就读出整张、改好、整张写回（快：经接收器 7 块约 2 秒；逐键要 250 ms 一个）
 const BULK_KEYS: usize = 8;
+
+/// 接收器报键盘在线、转发的查询却没有回应：连续这么多轮、并且从第一轮算起至少过了这么久，才提示用户。
+/// 键盘刚唤醒时可能有一两次读不到；连着点几下刷新会很快凑够轮数，所以还要看时间
+const SILENT_ROUNDS: u32 = 3;
+const SILENT_FOR: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct Rongyuan {
@@ -51,6 +56,10 @@ pub struct Rongyuan {
     /// 连接位置（序列号，没有就用 HID 路径）-> 上次给它的 key。同型号的两把键盘一直各用各的 key，
     /// 不会因为其中一把拔掉，另一把就换到它的卡片上
     places: HashMap<String, String>,
+    /// 接收器的 HID 路径 -> 键盘有没有回应查询的记录。接收器拔掉就删，插回来重新数
+    silences: HashMap<CString, Silence>,
+    /// 这一轮给用户的提示（见 [`silence_notices`]）
+    notices: Vec<IdNotice>,
 }
 
 impl Driver for Rongyuan {
@@ -60,6 +69,8 @@ impl Driver for Rongyuan {
 
     fn poll(&mut self, ctx: &Ctx) -> Vec<DeviceInfo> {
         self.claims.clear();
+        self.silences.retain(|p, _| ctx.api.device_list().any(|i| i.path() == p.as_c_str()));
+        let mut receivers: Vec<((u16, u16), Receiver)> = Vec::new();
         let mut out: Vec<DeviceInfo> = Vec::new();
         // 先有线、再接收器：接收器上的键盘不在线时，要知道有线这边有没有认出键盘
         for pass in [Link::Wired, Link::Dongle] {
@@ -76,6 +87,7 @@ impl Driver for Rongyuan {
                 }
                 let Ok(dev) = ctx.api.open_path(info.path()) else { continue };
                 let mut hit = None;
+                let mut asked = Asked::No;
                 for (link, f) in candidates {
                     let conn = Conn { dev: &dev, link, f };
                     if link == Link::Dongle {
@@ -92,14 +104,25 @@ impl Driver for Rongyuan {
                             None => continue,
                         }
                     }
-                    let Some(id) = conn.read(f.cmd.info).and_then(|r| parse_device_id(f, &r)) else { continue };
-                    let Some(m) = models::find(MODELS, f, link, ids, id) else { continue };
+                    let Some(id) = conn.read(f.cmd.info).and_then(|r| parse_device_id(f, &r)) else {
+                        if matches!(asked, Asked::No) {
+                            asked = Asked::Unanswered;
+                        }
+                        continue;
+                    };
+                    let model = models::find(MODELS, f, link, ids, id);
+                    asked = Asked::Answered(model);
+                    let Some(m) = model else { continue };
                     if link == Link::Dongle {
                         self.owners.insert(info.path().to_owned(), id);
                         self.claims.push(ids);
                     }
                     hit = Some((link, f, m, id));
                     break;
+                }
+                if pass == Link::Dongle {
+                    let silence = self.silences.entry(info.path().to_owned()).or_default();
+                    receivers.push((ids, silence.note(asked, Instant::now())));
                 }
                 if let Some((link, f, m, id)) = hit {
                     let place = place_of(info.serial_number(), info.path());
@@ -123,11 +146,16 @@ impl Driver for Rongyuan {
                 out.push(d);
             }
         }
+        self.notices = silence_notices(&receivers);
         out
     }
 
     fn claimed_ids(&self) -> Vec<(u16, u16)> {
         self.claims.clone()
+    }
+
+    fn notices(&self) -> Vec<IdNotice> {
+        self.notices.clone()
     }
 
     /// 诊断：向方案厂商 ID（yc500 是 3151）的每个厂商自定义集合问一次设备 ID（0x8F，只读），
@@ -148,13 +176,14 @@ impl Driver for Rongyuan {
                 out.push(format!("容源 {:04X}:{:04X}：打不开（可能被别的程序占用）", ids.0, ids.1));
                 continue;
             };
+            let known = self.silences.get(info.path()).and_then(|s| s.known);
             for f in families {
                 out.push(format!(
                     "容源 {} {:04X}:{:04X}：{}",
                     f.name,
                     ids.0,
                     ids.1,
-                    describe_probe(&probe(&dev, f, ids), f, ids)
+                    describe_probe(&probe(&dev, f, ids), f, ids, known)
                 ));
             }
         }
@@ -340,7 +369,112 @@ fn unverified(m: &Model, link: Link) -> Vec<String> {
         .collect()
 }
 
-/// 一条连到键盘的通道：打开的 HID 设备、连接方式和键盘的方案。
+/// 这一轮有没有经接收器问键盘的设备 ID，问了有没有回应。
+#[derive(Clone, Copy)]
+enum Asked {
+    /// 没问：键盘不在线，或者读不到接收器状态
+    No,
+    /// 接收器报键盘在线，但查询没有回应（经 0xFC 取回来全是 0）
+    Unanswered,
+    /// 有回应，型号表里认得就带上型号
+    Answered(Option<&'static Model>),
+}
+
+/// 一个接收器这一轮的结论。
+#[derive(Clone, Copy)]
+enum Receiver {
+    /// 正常，或者还说不准
+    Fine,
+    /// 一直不回应；带上之前在它上面认出过的型号
+    Silent(Option<&'static Model>),
+}
+
+/// 一个接收器上，键盘连续多少轮没有回应查询。
+///
+/// 2026-12-29 实测过一次：接收器连着插了 6 天后，0xF7 状态照常（在线、电量会更新），键盘也能打字，但 0x8F、0x83、
+/// 0x84、0x87 取回来全是 0；只开关键盘没有恢复，重新插拔接收器马上恢复。根因不明。
+/// 这个接收器 ID 多家共用，不回应也可能只是别的方案的键盘，所以要记住它上面认出过什么。
+#[derive(Default)]
+struct Silence {
+    /// 接收器插上以后，在它上面认出过的型号
+    known: Option<&'static Model>,
+    rounds: u32,
+    since: Option<Instant>,
+}
+
+impl Silence {
+    /// 记下这一轮的结果。键盘睡着的那几轮没有问过，不算数也不清零：睡一觉不会让卡住的接收器恢复。
+    fn note(&mut self, asked: Asked, now: Instant) -> Receiver {
+        match asked {
+            Asked::No => Receiver::Fine,
+            Asked::Answered(m) => {
+                // 认不得的回应不抹掉认出过的型号：和 Keydous 的服务撞上时，偶尔会读到别的回复
+                *self = Silence { known: m.or(self.known), ..Default::default() };
+                Receiver::Fine
+            }
+            Asked::Unanswered => {
+                self.rounds += 1;
+                let since = *self.since.get_or_insert(now);
+                if self.rounds >= SILENT_ROUNDS && now.duration_since(since) >= SILENT_FOR {
+                    Receiver::Silent(self.known)
+                } else {
+                    Receiver::Fine
+                }
+            }
+        }
+    }
+}
+
+/// 这一轮要给用户的提示。提示按 VID/PID 附到卡片上，所以插着几个同样 ID 的接收器时，
+/// 只有它们都不回应才提示，免得附到正常的那张卡片上。
+fn silence_notices(receivers: &[((u16, u16), Receiver)]) -> Vec<IdNotice> {
+    let mut out: Vec<IdNotice> = Vec::new();
+    for (ids, _) in receivers {
+        if out.iter().any(|(i, _)| i == ids) {
+            continue;
+        }
+        let silent: Option<Vec<_>> = receivers
+            .iter()
+            .filter(|(i, _)| i == ids)
+            .map(|(_, r)| match r {
+                Receiver::Silent(known) => Some(*known),
+                Receiver::Fine => None,
+            })
+            .collect();
+        let Some(known) = silent else { continue };
+        // 几个接收器都不回应时，都认出过同一个型号才说得肯定
+        let same = known[0].filter(|m| known.iter().all(|k| k.is_some_and(|k| k.id == m.id)));
+        out.push((*ids, silence_notice(*ids, same)));
+    }
+    out
+}
+
+/// 提示的文字：在这个接收器上认出过型号才说可能卡住了，否则说清楚也可能是不支持的键盘。
+fn silence_notice(ids: (u16, u16), known: Option<&Model>) -> Notice {
+    match known {
+        Some(m) => Notice {
+            short: Some("请重新插拔接收器".into()),
+            text: format!(
+                "接收器可能卡住了，请重新插拔接收器（只开关键盘不一定有用）。星枢在这个接收器上认出过 {} {}，\
+                 现在接收器报告键盘在线，但键盘一直没有回应查询，所以读不到灯光和回报率。",
+                m.brand, m.name
+            ),
+        },
+        None => {
+            let names: Vec<String> =
+                MODELS.iter().filter(|m| m.dongles.contains(&ids)).map(|m| format!("{} {}", m.brand, m.name)).collect();
+            Notice {
+                short: None,
+                text: format!(
+                    "接收器报告键盘在线，但键盘一直没有回应型号查询，所以只能显示电量。这种接收器有多个品牌在用，\
+                     可能是星枢还不支持的键盘；如果你用的是 {}，请重新插拔接收器试试。",
+                    names.join("、")
+                ),
+            }
+        }
+    }
+}
+
 /// 一轮里认出来、还没给 key 的一把键盘。
 struct Found {
     dev: HidDevice,
@@ -354,6 +488,7 @@ struct Found {
     path: CString,
 }
 
+/// 一条连到键盘的通道：打开的 HID 设备、连接方式和键盘的方案。
 struct Conn<'a> {
     dev: &'a HidDevice,
     link: Link,
@@ -548,6 +683,8 @@ enum Probe {
     Id(Link, u32, Vec<u8>),
     /// 接收器回了状态，但键盘不在线
     Asleep,
+    /// 接收器报键盘在线，但键盘没有回应
+    Silent,
     NoReply,
 }
 
@@ -557,7 +694,7 @@ fn probe(dev: &HidDevice, f: &'static Family, ids: (u16, u16)) -> Probe {
     let known: Vec<Link> =
         models::candidates(MODELS, ids).into_iter().filter(|(_, g)| g.name == f.name).map(|(l, _)| l).collect();
     let links = if known.is_empty() { vec![Link::Wired, Link::Dongle] } else { known };
-    let mut asleep = false;
+    let (mut asleep, mut silent) = (false, false);
     for link in links {
         if link == Link::Dongle {
             match dongle_status(dev, f) {
@@ -575,14 +712,29 @@ fn probe(dev: &HidDevice, f: &'static Family, ids: (u16, u16)) -> Probe {
         {
             return Probe::Id(link, id, r.iter().take(8).copied().collect());
         }
+        silent |= link == Link::Dongle;
     }
-    if asleep { Probe::Asleep } else { Probe::NoReply }
+    if silent {
+        Probe::Silent
+    } else if asleep {
+        Probe::Asleep
+    } else {
+        Probe::NoReply
+    }
 }
 
 /// 诊断结果写成一行字：设备 ID、连接方式、回复原文，以及型号表认不认得。
-fn describe_probe(p: &Probe, f: &Family, ids: (u16, u16)) -> String {
+/// `recognized` 是这次运行里在这个接收器上认出过的型号。
+fn describe_probe(p: &Probe, f: &Family, ids: (u16, u16), recognized: Option<&Model>) -> String {
     match p {
         Probe::Asleep => "是接收器，但键盘不在线（唤醒键盘后再复制一次）".into(),
+        Probe::Silent => {
+            let why = match recognized {
+                Some(m) => format!("之前在它上面认出过 {} {}，接收器可能卡住了", m.brand, m.name),
+                None => "可能不是这个方案，也可能是接收器卡住了".into(),
+            };
+            format!("接收器报告键盘在线，但键盘没有回应设备信息查询（{why}；重新插拔接收器后再复制一次）")
+        }
         Probe::NoReply => "没有回应设备信息查询（可能不是这个方案）".into(),
         Probe::Id(link, id, raw) => {
             let via = if *link == Link::Wired { "有线" } else { "接收器" };
@@ -998,6 +1150,74 @@ mod tests {
         assert_eq!(parse_dongle_status(&reply(&[0x00, 0x52, 0x00, 0x00, 0x00, 0x00, 0x09])), None);
     }
 
+    const DONGLE: (u16, u16) = (0x3151, 0x4011);
+
+    fn silent(r: Receiver) -> bool {
+        matches!(r, Receiver::Silent(_))
+    }
+
+    #[test]
+    fn silence_is_reported_only_after_several_rounds() {
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        let mut s = Silence::default();
+        // 每 5 分钟读一轮：前两轮不说，第三轮才说
+        assert!(!silent(s.note(Asked::Unanswered, at(0))));
+        assert!(!silent(s.note(Asked::Unanswered, at(300))));
+        assert!(silent(s.note(Asked::Unanswered, at(600))));
+        // 键盘睡着的那一轮不说，也不清零：醒来还是不回应就接着说
+        assert!(!silent(s.note(Asked::No, at(900))));
+        assert!(silent(s.note(Asked::Unanswered, at(1200))));
+        // 有回应就清零，重新数
+        assert!(!silent(s.note(Asked::Answered(None), at(1500))));
+        assert!(!silent(s.note(Asked::Unanswered, at(1800))));
+        // 刚唤醒时连点几下刷新：轮数够了，时间不够，不说
+        let mut s = Silence::default();
+        assert!((0..8).all(|i| !silent(s.note(Asked::Unanswered, at(i)))));
+        assert!(silent(s.note(Asked::Unanswered, at(10))));
+    }
+
+    #[test]
+    fn silence_remembers_what_was_recognized() {
+        let t0 = Instant::now();
+        let mut s = Silence::default();
+        s.note(Asked::Answered(Some(&MODELS[0])), t0);
+        // 偶尔读到认不得的回复，不抹掉认出过的型号
+        s.note(Asked::Answered(None), t0);
+        let last = (0..3).map(|i| s.note(Asked::Unanswered, t0 + Duration::from_secs(300 * i))).last();
+        assert!(matches!(last, Some(Receiver::Silent(Some(m))) if m.id == 1021));
+    }
+
+    #[test]
+    fn notice_is_confident_only_when_the_receiver_had_a_known_keyboard() {
+        let nj98 = Some(&MODELS[0]);
+        let one = |r| silence_notices(&[(DONGLE, r)]);
+        assert!(one(Receiver::Fine).is_empty());
+        // 认出过 NJ98：直接说重新插拔，主页卡片上也有一句
+        let known = one(Receiver::Silent(nj98));
+        assert_eq!((known.len(), known[0].0), (1, DONGLE));
+        assert!(known[0].1.text.starts_with("接收器可能卡住了，请重新插拔接收器"), "{}", known[0].1.text);
+        assert!(known[0].1.text.contains("认出过 Keydous NJ98") && known[0].1.short.is_some());
+        // 没认出过：可能只是别的牌子的键盘，不说接收器卡住了，也不占主页卡片
+        let unknown = &one(Receiver::Silent(None))[0].1;
+        assert!(unknown.text.contains("可能是星枢还不支持的键盘；如果你用的是 Keydous NJ98"), "{}", unknown.text);
+        assert!(!unknown.text.contains("卡住") && unknown.short.is_none());
+    }
+
+    #[test]
+    fn notice_is_held_back_when_it_could_land_on_a_healthy_keyboard() {
+        // 提示按 VID/PID 附到卡片上：同样 ID 的另一个接收器正常时不提示
+        let nj98 = Some(&MODELS[0]);
+        assert!(silence_notices(&[(DONGLE, Receiver::Silent(nj98)), (DONGLE, Receiver::Fine)]).is_empty());
+        // 两个都不回应：只有一条提示，认出过的型号不一致就用不肯定的说法
+        let both = silence_notices(&[(DONGLE, Receiver::Silent(nj98)), (DONGLE, Receiver::Silent(None))]);
+        assert_eq!(both.len(), 1);
+        assert!(both[0].1.short.is_none());
+        // 别的 ID 的接收器不受影响
+        let other = silence_notices(&[(DONGLE, Receiver::Silent(nj98)), ((0x3151, 0x5000), Receiver::Fine)]);
+        assert_eq!(other.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [DONGLE]);
+    }
+
     #[test]
     fn rejects_wrong_or_empty_replies() {
         // 回包没回显命令（例如还是上一条的回包）不算
@@ -1022,14 +1242,19 @@ mod tests {
     #[test]
     fn probe_results_read_as_one_line() {
         let raw = vec![0x8F, 0xFD, 0x03, 0, 0, 0, 0, 0x70];
-        let line = describe_probe(&Probe::Id(Link::Dongle, 1021, raw.clone()), &YC500, (0x3151, 0x4011));
+        let line = describe_probe(&Probe::Id(Link::Dongle, 1021, raw.clone()), &YC500, (0x3151, 0x4011), None);
         assert_eq!(line, "接收器，设备 ID 1021（Keydous NJ98，已支持）；回复 8F FD 03 00 00 00 00 70");
         // 认得设备 ID，但 VID/PID 不是表里的
-        let line = describe_probe(&Probe::Id(Link::Wired, 1021, raw.clone()), &YC500, (0x3151, 0x5000));
+        let line = describe_probe(&Probe::Id(Link::Wired, 1021, raw.clone()), &YC500, (0x3151, 0x5000), None);
         assert!(line.contains("型号表里是 Keydous NJ98，但没有登记这个 VID/PID"), "{line}");
-        let line = describe_probe(&Probe::Id(Link::Wired, 4242, raw), &YC500, (0x3151, 0x5000));
+        let line = describe_probe(&Probe::Id(Link::Wired, 4242, raw), &YC500, (0x3151, 0x5000), None);
         assert!(line.starts_with("有线，设备 ID 4242（型号表里还没有）"), "{line}");
-        assert!(describe_probe(&Probe::Asleep, &YC500, (0x3151, 0x4011)).contains("键盘不在线"));
+        assert!(describe_probe(&Probe::Asleep, &YC500, (0x3151, 0x4011), None).contains("键盘不在线"));
+        // 接收器报在线、键盘不回应：不能只说「可能不是这个方案」，要提醒重新插拔接收器
+        let line = describe_probe(&Probe::Silent, &YC500, (0x3151, 0x4011), None);
+        assert!(line.contains("可能不是这个方案，也可能是接收器卡住了") && line.contains("重新插拔接收器"), "{line}");
+        let line = describe_probe(&Probe::Silent, &YC500, (0x3151, 0x4011), Some(&MODELS[0]));
+        assert!(line.contains("认出过 Keydous NJ98") && !line.contains("不是这个方案"), "{line}");
     }
 
     #[test]
