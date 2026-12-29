@@ -17,4 +17,4 @@ pub mod schemes;
 pub mod sysinfo;
 
 pub use hub::Hub;
-pub use model::{DeviceInfo, Dpi, KeyColor, KeyLighting, Kind, Rate, Setting};
+pub use model::{DeviceInfo, Dpi, KeyColor, KeyLighting, Kind, Notice, Rate, Setting};

@@ -54,6 +54,15 @@ pub struct Rate {
     pub writable: bool,
 }
 
+/// 设备出了问题、需要用户动手时的提示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    /// 主页卡片上的一句短话；没把握的提示不占卡片，留空
+    pub short: Option<String>,
+    /// 设备详情里的完整说明
+    pub text: String,
+}
+
 /// 一台设备的一次读数。
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceInfo {
@@ -87,6 +96,8 @@ pub struct DeviceInfo {
     pub effect: Option<Effect>,
     /// 剩余时间（或充满时间）估算，由 Hub 按电量历史填写；数据不够时为空。
     pub eta: Option<crate::history::Estimate>,
+    /// 需要用户动手时的提示，由 Hub 按驱动的 [`crate::drivers::Driver::notices`] 填写。
+    pub notice: Option<Notice>,
     /// 键盘的单键灯光（自定义灯色）；不支持的设备为空。
     pub key_lighting: Option<KeyLighting>,
     /// 这个型号有、但当前连接下还没实机验证过写入的功能（例如「单键灯色」）。
@@ -143,6 +154,7 @@ impl DeviceInfo {
             zones: Vec::new(),
             effect: None,
             eta: None,
+            notice: None,
             key_lighting: None,
             unverified: Vec::new(),
         }
