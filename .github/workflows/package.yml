@@ -7,6 +7,12 @@
 # * 推送的提交说明里带「[打包]」时（任何分支都行，方便合并前先拿安装包去测）：同上。
 # 普通推送也会触发这个工作流，但会直接跳过，不占编译时间。
 #
+# 版本号：正式版 x.y.z，预发布版 x.y.z-N（MSI 不认带字母的写法），标签是 v 加版本号；app/scripts/release.js 负责检查。
+#
+# 更新签名：应用内更新只装用我们的私钥签过名的安装包。私钥放在仓库 Secrets 的 TAURI_SIGNING_PRIVATE_KEY
+# （密码放在 TAURI_SIGNING_PRIVATE_KEY_PASSWORD），公钥写在 tauri.conf.json。推标签时必须有；手动和「[打包]」时
+# 没有也能编，只是不生成签名。注意它和下面说的代码签名是两回事。
+#
 # 说明：没有代码签名。Windows 第一次运行会提示「未知发布者」；macOS 只做了 ad-hoc 签名、没有公证，
 # 第一次打开要右键「打开」。厂商产品图（app/ui/assets/devices/）不在仓库里，安装包里的设备图是线稿。
 name: 打包
@@ -23,6 +29,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # 只有推标签时有值
+  RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
 
 jobs:
   windows:
@@ -40,16 +48,28 @@ jobs:
       - name: 安装前端工具（Tauri CLI）
         working-directory: app
         run: npm ci
-      - name: 编译并打包
+      - name: 检查版本号和签名密钥
         working-directory: app
-        run: npx tauri build
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node scripts/release.js check "$RELEASE_TAG"
+      - name: 编译并打包（有签名密钥时顺便给安装包签名）
+        working-directory: app
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build ${TAURI_SIGNING_PRIVATE_KEY:+--config src-tauri/tauri.updater.conf.json}
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
           name: starpivot-windows
           path: |
             target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.exe.sig
             target/release/bundle/msi/*.msi
+            target/release/bundle/msi/*.msi.sig
           if-no-files-found: error
           retention-days: 14
 
@@ -68,18 +88,32 @@ jobs:
       - name: 安装前端工具（Tauri CLI）
         working-directory: app
         run: npm ci
-      - name: 编译并打包（.app，ad-hoc 签名）
+      - name: 检查版本号和签名密钥
         working-directory: app
-        run: npx tauri build --bundles app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node scripts/release.js check "$RELEASE_TAG"
+      - name: 编译并打包（.app，ad-hoc 签名；有更新签名密钥时多生成应用内更新用的 .app.tar.gz）
+        working-directory: app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --bundles app ${TAURI_SIGNING_PRIVATE_KEY:+--config src-tauri/tauri.updater.conf.json}
       - name: 打成 zip
         run: |
           ver=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
-          ditto -c -k --keepParent target/release/bundle/macos/Starpivot.app "Starpivot_${ver}_macos-arm64.zip"
+          cd target/release/bundle/macos
+          out="$GITHUB_WORKSPACE/Starpivot_${ver}_macos-arm64"
+          ditto -c -k --keepParent Starpivot.app "$out.zip"
+          if [ -f Starpivot.app.tar.gz.sig ]; then
+            cp Starpivot.app.tar.gz "$out.app.tar.gz"
+            cp Starpivot.app.tar.gz.sig "$out.app.tar.gz.sig"
+          fi
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
           name: starpivot-macos
-          path: Starpivot_*_macos-arm64.zip
+          path: Starpivot_*_macos-arm64.*
           if-no-files-found: error
           retention-days: 14
 
@@ -91,10 +125,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 核对签名，生成应用内更新用的清单 latest.json
+        working-directory: app
+        run: node scripts/release.js manifest "$RELEASE_TAG" ../dist
       - name: 建 Release 并上传安装包
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,6 +151,6 @@ jobs:
 
           发布版本中的设备图为按设备类型绘制的线稿（厂商产品图不随程序分发），可在各设备的“自定义”页面中替换为自定义图片。
           EOF
-          # 下载下来的安装包按原来的目录放（dist/nsis/、dist/msi/），只挑文件上传
-          mapfile -t files < <(find dist -type f)
+          # 下载下来的安装包按原来的目录放（dist/nsis/、dist/msi/），只挑文件上传；签名已经写进 latest.json
+          mapfile -t files < <(find dist -type f ! -name '*.sig')
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --title "星枢 $TAG" --notes-file notes.md --generate-notes $pre

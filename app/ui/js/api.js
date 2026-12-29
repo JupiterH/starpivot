@@ -42,6 +42,17 @@ export function onDevices(cb) {
   if (inApp) T.event.listen("devices", (e) => cb(e.payload));
 }
 
+// 软件更新（src-tauri/src/update.rs）；浏览器预览时没有
+export const updateStatus = () => call("update_status");
+export const checkUpdate = () => call("check_update");
+export const installUpdate = () => call("install_update");
+export const openUpdatePage = () => call("open_update_page");
+export const setPrereleaseUpdates = (on) => call("set_prerelease_updates", { on });
+/** 更新状态变了（检查到新版本、下载进度等）。 */
+export function onUpdate(cb) { if (inApp) T.event.listen("update", (e) => cb(e.payload)); }
+/** 托盘菜单点了「有新版本」：打开设置页。 */
+export function onOpenSettings(cb) { if (inApp) T.event.listen("open-settings", () => cb()); }
+
 // 灯光方案和键盘各套的名字（存在数据目录的 light-schemes.json）
 export const listSchemes = () => call("list_schemes").then((r) => r ?? []);
 export const createScheme = (name, layout, body) => call("create_scheme", { name, layout, body });

@@ -1,6 +1,7 @@
-// 设置页（右上角齿轮进入）：外观、设备展示、低电量提醒、设备数据、演示模式，最后是高级选项「主题包」。
+// 设置页（右上角齿轮进入）：外观、设备展示、低电量提醒、设备数据、演示模式、软件更新，最后是高级选项「主题包」。
 // 只负责画；设置怎么存、怎么生效由 main.js 传进来的回调决定。
 import { h } from "./dom.js";
+import { updateBody } from "./update.js";
 import { seg } from "./widgets.js";
 
 /** 强调色候选：常见的几种，和 Windows 自带的强调色接近。 */
@@ -59,6 +60,7 @@ export function renderSettings(root, o) {
           h("label.st-check", {},
             h("input", { type: "checkbox", checked: o.demo, disabled: !o.inApp, onchange: (e) => o.onDemo(e.target.checked) }),
             o.inApp ? "显示示例设备，不连真实设备" : "浏览器预览只能显示示例设备")),
+        o.update ? card("软件更新", `当前版本 ${o.update.status.current}`, updateBody(o.update)) : null,
         card("主题包", "高级：自己做的配色和样式（JSON + CSS + 图片）",
           o.themes.length > 1 ? h("div.st-themes", {}, o.themes.map((t) =>
             h("button.st-theme", { type: "button", "aria-pressed": t.id === o.theme, state: t.id === o.theme ? "selected" : null, onclick: () => o.onTheme(t.id) },

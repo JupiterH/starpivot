@@ -9,6 +9,7 @@ mod tray;
 mod tray_icon;
 #[cfg(windows)]
 mod tray_win;
+mod update;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -44,11 +45,14 @@ struct Settings {
     /// 没选过的设备按默认规则（有电量读数的显示），见 tray.rs。
     #[serde(default)]
     tray: BTreeMap<String, bool>,
+    /// 检查更新时要不要提示预发布版本。
+    #[serde(default)]
+    prerelease_updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { low_battery_alert: Some(20), names: BTreeMap::new(), tray: BTreeMap::new() }
+        Self { low_battery_alert: Some(20), names: BTreeMap::new(), tray: BTreeMap::new(), prerelease_updates: false }
     }
 }
 
@@ -128,25 +132,40 @@ fn low_at(app: &AppHandle) -> u8 {
     app.state::<AlertState>().0.lock().unwrap_or_else(|e| e.into_inner()).threshold.unwrap_or(20)
 }
 
-/// 总托盘图标的菜单。Windows 上多一个子菜单，选哪些设备在通知区单独显示电量图标。
+/// 总托盘图标的菜单。Windows 上多一个子菜单，选哪些设备在通知区单独显示电量图标；有新版本时最上面多一项。
 fn tray_menu(app: &AppHandle, #[allow(unused)] devs: &[DeviceInfo]) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, "open", "打开星枢", true, None::<&str>)?;
     let refresh_item = MenuItem::with_id(app, "refresh", "刷新电量", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     #[cfg(windows)]
-    {
+    let menu = {
         let choices = tray_win::choices_submenu(app, devs)?;
-        Menu::with_items(app, &[&open, &refresh_item, &choices, &quit])
-    }
+        Menu::with_items(app, &[&open, &refresh_item, &choices, &quit])?
+    };
     #[cfg(not(windows))]
-    Menu::with_items(app, &[&open, &refresh_item, &quit])
+    let menu = Menu::with_items(app, &[&open, &refresh_item, &quit])?;
+    if let Some(version) = update::available(app) {
+        menu.prepend(&MenuItem::with_id(app, "update", format!("有新版本 {version}…"), true, None::<&str>)?)?;
+    }
+    Ok(menu)
 }
 
-#[cfg(windows)]
+/// 换一份新的托盘菜单。只在后台线程调用：设备变化和发现新版本可能同时触发，用锁排队，免得旧菜单盖掉新的。
 fn rebuild_tray_menu(app: &AppHandle, devs: &[DeviceInfo]) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY_ID), tray_menu(app, devs)) {
         let _ = tray.set_menu(Some(menu));
     }
+}
+
+/// 在后台线程按现在的设备重建托盘菜单（发现新版本时用）。
+fn rebuild_tray_menu_soon(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let devs = app.state::<HubState>().with(|h| h.devices());
+        rebuild_tray_menu(&app, &devs);
+    });
 }
 
 fn update_tray(app: &AppHandle, devs: &[DeviceInfo]) {
@@ -494,6 +513,7 @@ fn list_user_themes(app: AppHandle) -> Result<Vec<UserTheme>, String> {
     Ok(out)
 }
 
+/// 用系统的默认方式打开文件夹或网址。
 fn reveal(dir: PathBuf) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let cmd = "open";
@@ -568,6 +588,7 @@ async fn background_refresh(app: AppHandle) {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             list_devices,
             set_dpi,
@@ -606,6 +627,11 @@ fn main() {
             open_devices_dir,
             host_os,
             system_accent,
+            update::update_status,
+            update::check_update,
+            update::install_update,
+            update::set_prerelease_updates,
+            update::open_update_page,
             ui_log
         ])
         .setup(|app| {
@@ -627,6 +653,7 @@ fn main() {
                 eprintln!("设备数据：{p}");
             }
             app.manage(HubState(Arc::new(Mutex::new(hub))));
+            update::start(app.handle());
             // 托盘卡片窗口：建窗口时主窗口的页面可能已经开始调用命令，所以放在所有状态都登记好之后
             #[cfg(windows)]
             tray_win::create_card(app.handle())?;
@@ -653,6 +680,10 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
                     "open" => toggle_window(app),
+                    "update" => {
+                        show_window(app);
+                        let _ = app.emit("open-settings", ());
+                    }
                     "refresh" => {
                         tauri::async_runtime::spawn(background_refresh(app.clone()));
                     }

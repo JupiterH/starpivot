@@ -12,6 +12,11 @@ hidpp = { path = "../../crates/hidpp" }
 periph = { path = "../../crates/periph" }
 tokio = { version = "1", features = ["time"] }
 tauri-plugin-notification = "2"
+# 检查更新和应用内更新（update.rs）。加密用系统自带的（Windows 是 SChannel），不另带一套；
+# reqwest 和更新插件用的是同一份，只是自己也要直接调用
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+semver = "1"
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon", "protocol-asset", "image-png"] }
 serde = { version = "1", features = ["derive"] }

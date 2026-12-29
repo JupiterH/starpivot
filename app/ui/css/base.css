@@ -180,9 +180,13 @@ input, select { font: inherit; color: inherit; }
 .sel-gear { width: 36px; height: 36px; display: grid; place-items: center; padding: 0; border: 1.5px solid var(--line); border-radius: var(--radius);
   background: var(--panel); color: var(--ink); transition: border-color .15s, transform .25s; }
 .sel-gear:hover { border-color: var(--ink); transform: rotate(30deg); }
-.st-main { position: relative; min-height: 0; overflow-y: auto; padding: 14px 28px 28px; }
-.st-grid { max-width: 1000px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 16px; align-items: start; }
-.st-card { display: grid; gap: 12px; padding: 16px 18px; background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); animation: fade-up .3s; }
+/* 有新版本：齿轮右上角一个小圆点（js/update.js） */
+[data-update] .sel-gear { position: relative; }
+[data-update] .sel-gear::after { content: ""; position: absolute; right: -4px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); }
+.st-main { position: relative; min-height: 0; overflow-y: auto; padding: 14px 28px 12px; }
+/* 卡片高矮不一：分两栏各自往下排（窄了变一栏），不按行对齐，960×640 的窗口里也放得下、不用滚动 */
+.st-grid { max-width: 1000px; margin: 0 auto; columns: 2 400px; column-gap: 16px; }
+.st-card { display: grid; gap: 12px; margin-bottom: 16px; break-inside: avoid; padding: 16px 18px; background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); animation: fade-up .3s; }
 .st-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .st-head h2 { margin: 0; font-size: 16px; font-weight: 900; }
 .st-head small { color: var(--muted); font-size: 12px; }
@@ -197,6 +201,11 @@ input, select { font: inherit; color: inherit; }
 .st-accent input[type=color] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .st-check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
 .st-errors { display: grid; gap: 2px; font-size: 12px; color: var(--bad); }
+.st-update { display: grid; gap: 10px; font-size: 14px; }
+.st-update [data-state=error] { color: var(--bad); }
+.st-update .row { min-height: 26px; }
+.st-update .btn { flex: none; white-space: nowrap; }
+.st-progress { height: 4px; border-radius: 2px; background: linear-gradient(var(--accent) 0 0) 0 / var(--done) 100% no-repeat var(--line); }
 .st-themes { display: grid; gap: 8px; }
 .st-theme { display: grid; grid-template-columns: 54px 1fr; gap: 12px; align-items: center; text-align: left; padding: 8px; border: 1.5px solid var(--line); border-radius: var(--radius); background: none; }
 .st-theme[data-state~=selected] { border-color: var(--ink); }
