@@ -196,6 +196,7 @@ fn list(h: &mut Hub) {
     if devs.is_empty() {
         println!("没有找到设备");
     }
+    let dynamic = h.dynamic_lighting();
     for d in devs {
         println!("[{}] {}（{}，{}）{}", d.driver, d.name, d.conn, d.key, if d.online { "" } else { " 离线" });
         println!("    来源：{}", d.source);
@@ -216,6 +217,15 @@ fn list(h: &mut Hub) {
         for z in &d.zones {
             let ids: Vec<String> = z.effects.iter().map(|e| format!("{:#06x}", e.id)).collect();
             println!("    灯区 {}（位置 {}）：效果 {}", z.zone, z.location, ids.join(" "));
+        }
+        if let Some(e) = &d.effect {
+            println!("    当前灯效：{e:?}");
+        }
+        if let Some(kl) = d.key_lighting.as_ref().filter(|kl| kl.active) {
+            println!("    当前灯效：自定义灯色第 {} 套，亮度 {}", kl.slot + 1, kl.brightness);
+        }
+        if dynamic.contains(&d.key) {
+            println!("    Windows 动态光效正在管这台设备的灯光");
         }
     }
 }

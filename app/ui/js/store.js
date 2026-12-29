@@ -11,6 +11,7 @@ const defaults = {
   autoRotate: false,  // 3D 时自动慢慢旋转（默认不转，在「外观」里勾选）
   names: {},   // 浏览器预览时的设备改名：设备 key -> 名字
   lights: {},  // 设备 key -> 上次的灯光设置（读不回当前灯效的设备，由程序记住）
+  unified: null, // 「所有设备统一灯光」的状态（unified.js）；演示设备的不存
   recentColors: [], // 灯光编辑：最近用过的颜色（新的在前）
   savedColors: [],  // 灯光编辑：自己保存的颜色
   // 浏览器预览和演示设备的灯光方案、键盘套名（在星枢里存在后端）

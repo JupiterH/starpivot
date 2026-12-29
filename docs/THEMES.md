@@ -103,7 +103,7 @@ my-theme/
 
 **设备**：`device-list`、`device-item`、`device-image`（内含 `img`，或没有图时的 `svg`）、`battery`、`meter`（电平表式电量）、`info`、`card`（小卡片）、`device-name`（设备大标题）、`rename`（标题旁的改名按钮）
 
-**设置**：`panel`（设置区域）、`tabs`、`tab`、`segmented`、`option`、`button`、`slider`、`swatches`、`notice`、`overview`、`lighting`、`performance`、`gamepad`、`bindings`、`bind-row`、`bind-editor`、`keyboard`、`key`、`knob`
+**设置**：`panel`（设置区域）、`tabs`、`tab`、`segmented`、`option`、`button`、`slider`、`swatches`、`notice`、`overview`、`lighting`、`unified-light`（灯光页的「所有设备统一灯光」）、`performance`、`gamepad`、`bindings`、`bind-row`、`bind-editor`、`keyboard`、`key`、`knob`
 
 **装饰件**：`chip`、`tag`
 

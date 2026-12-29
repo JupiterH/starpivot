@@ -11,6 +11,11 @@ pub fn accent_color() -> Option<String> {
     imp::accent_color()
 }
 
+/// 读当前用户注册表（HKCU）里的一个 DWORD；没有这个值、不是 Windows 时为 None。
+pub(crate) fn user_dword(key: &str, name: &str) -> Option<u32> {
+    imp::user_dword(key, name)
+}
+
 #[cfg(windows)]
 mod imp {
     use windows::Win32::System::Registry::{
@@ -64,6 +69,10 @@ mod imp {
         r.is_ok().then_some(v)
     }
 
+    pub fn user_dword(key: &str, name: &str) -> Option<u32> {
+        dword_at(HKEY_CURRENT_USER, key, name)
+    }
+
     pub fn os_version() -> Option<String> {
         let build = string("CurrentBuildNumber")?;
         // 注册表的 ProductName 在 Windows 11 上仍写 Windows 10，按内部版本号区分
@@ -91,6 +100,10 @@ mod imp {
     pub fn accent_color() -> Option<String> {
         None
     }
+
+    pub fn user_dword(_key: &str, _name: &str) -> Option<u32> {
+        None
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -100,6 +113,10 @@ mod imp {
     }
 
     pub fn accent_color() -> Option<String> {
+        None
+    }
+
+    pub fn user_dword(_key: &str, _name: &str) -> Option<u32> {
         None
     }
 }

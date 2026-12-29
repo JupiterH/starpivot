@@ -18,6 +18,8 @@ export const EFFECT_NAMES = { off: "关闭", static: "常亮", breathe: "呼吸"
 /** 常用色（主题色板之外再给一组纯色）。 */
 const COMMON = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c7be", "#007aff", "#5856d6", "#af52de", "#ffffff"];
 const SCHEMES_PER_PAGE = 6;
+/** 导入文件的大小上限，和后端 schemes.rs 的 MAX_IMPORT_BYTES 一致。 */
+const MAX_IMPORT = 4 * 1024 * 1024;
 const clone = (x) => structuredClone(x);
 
 /** 开一次编辑（main.js 存着它）。applied 是设备上此刻的样子（读另一套时键盘要先切过去，取消时据此恢复）。 */
@@ -32,12 +34,20 @@ export function startSession(d) {
   };
 }
 
+/** 导入以后说一声：加了几个、跳过几个、几个是这台设备用不了的（不会出现在这里的列表里）。 */
+export function importNote(added, skipped, fits) {
+  if (!added.length) return `文件里的 ${skipped} 个方案都已经有了，没有重复导入`;
+  const other = added.filter((s) => !fits(s)).length;
+  return [`导入了 ${added.length} 个方案`, skipped ? `跳过 ${skipped} 个已有的` : null, other ? `${other} 个是给别的设备用的，在这里不显示` : null].filter(Boolean).join("，");
+}
+
 /** 套名：起过名用名字，没起名是「第 N 套」。 */
 export const slotLabel = (names, i) => names?.[i] || `第 ${i + 1} 套`;
 
 /**
  * 编辑区。E：编辑会话；io：读写设备和方案；
- * ui：{ preview(d) 只刷新设备图和 3D 的灯光，close() 收起编辑区，commit(d, cur) 保存成功后记下灯光设置 }。
+ * ui：{ preview(d) 只刷新设备图和 3D 的灯光，close() 收起编辑区，commit(d, cur) 保存成功后记下灯光设置、返回要补充告诉用户的话，
+ *   shared 这台跟着「所有设备统一灯光」走，保存后别的设备也会换 }。
  */
 export function lightEditor(d, E, io, ui) {
   const L = d.lighting;
@@ -115,9 +125,9 @@ export function lightEditor(d, E, io, ui) {
         if (bad.length) throw new Error(`${bad.length} 个键读回的颜色和要写的不一样，再点一次保存试试`);
         note = "已保存，读回核对一致";
       }
-      ui.commit(d, cur);
+      const extra = ui.commit(d, cur);
       E.draft = openDraft(L);
-      toast(note);
+      toast(extra ? `${note}。${extra}` : note);
       E.busy = false;
       draw();
       ui.close();
@@ -384,10 +394,11 @@ export function lightEditor(d, E, io, ui) {
     } finally { E.busy = false; draw(); }
   }
 
+  /** 这个方案这台设备能不能用：单键方案只给同一种键盘；灯效方案给所有能调这种灯效的设备。 */
+  const fits = (s) => (s.body?.kind === "keys" ? L.effects.includes("custom") && s.layout === L.layout : s.body?.kind === "effect" && L.effects.includes(s.body.effect));
+
   function schemes() {
-    const layout = custom() ? L.layout : null;
-    // 单键方案只给同一种键盘；灯效方案给所有能调灯效的设备
-    const mine = E.schemes.filter((s) => (custom() ? s.body?.kind === "keys" && s.layout === layout : s.body?.kind === "effect" && L.effects.includes(s.body.effect)));
+    const mine = E.schemes.filter((s) => fits(s) && (s.body.kind === "keys") === custom());
     const pages = Math.max(1, Math.ceil(mine.length / SCHEMES_PER_PAGE));
     E.page = Math.min(E.page, pages - 1);
     const shown = mine.slice(E.page * SCHEMES_PER_PAGE, (E.page + 1) * SCHEMES_PER_PAGE);
@@ -434,7 +445,32 @@ export function lightEditor(d, E, io, ui) {
                       body: { kind: "keys", keys: got, brightness: E.applied.customBright } };
                   } catch (e) { toast(`读键盘颜色失败：${e}`, true); }
                   draw();
-                } }, "把键盘当前的颜色存为方案") : null]));
+                } }, "把键盘当前的颜色存为方案") : null,
+              transfer()]));
+  }
+
+  /** 全部方案导出成一个文件、从文件导入（导入只会增加方案，文件有问题时方案库不动）。 */
+  function transfer() {
+    const off = io.exportAll ? null : "演示设备的方案不能导入导出";
+    const input = h("input", { type: "file", accept: ".json,application/json", hidden: true,
+      onchange: async (e) => {
+        const f = e.target.files?.[0];
+        e.target.value = "";
+        if (!f) return;
+        try {
+          if (f.size > MAX_IMPORT) throw "文件太大，不像是灯光方案";
+          const { added, skipped } = await io.importText(await f.text());
+          E.schemes = await io.schemes();
+          toast(importNote(added, skipped, (s) => fits(s)));
+        } catch (err) { toast(`没有导入：${err}`, true); }
+        draw();
+      } });
+    return h("span.le-transfer", {}, input,
+      h("button.btn.small", { type: "button", disabled: !!off, title: off ?? "从文件导入方案，加到现有的方案后面", onclick: () => input.click() }, "导入"),
+      h("button.btn.small", { type: "button", disabled: !!off || !E.schemes.length, title: off ?? "把全部方案存成一个文件，放进「下载」文件夹",
+        onclick: async () => {
+          try { toast(`${E.schemes.length} 个方案已导出到 ${await io.exportAll()}`); } catch (err) { toast(`导出失败：${err}`, true); }
+        } }, "导出"));
   }
 
   // ---------- 整块 ----------
@@ -467,7 +503,9 @@ export function lightEditor(d, E, io, ui) {
     const note = notices();
     put(root,
       h("header.le-head", {},
-        h("b.le-title", {}, "编辑灯光"),
+        ui.shared && c.effect !== "custom"
+          ? h("b.le-title", { title: "正在统一灯光：保存后，跟着走的设备都会换成这个灯光" }, "编辑灯光 · 所有设备")
+          : h("b.le-title", {}, "编辑灯光"),
         note ?? [h("span.le-state", { state: dirty ? "dirty" : null }, E.busy ? "正在写入…" : E.loading ? "正在读键盘…" : dirty ? "草稿 · 还没保存" : "没有改动"),
         h("label.le-live", { title: "打开后改动会马上写进设备；取消时恢复原样" },
           h("input", { type: "checkbox", checked: E.live, disabled: io.demo,

@@ -3,7 +3,7 @@ import { debounce, toast } from "./dom.js";
 import * as api from "./api.js";
 import * as store from "./store.js";
 import * as W from "./widgets.js";
-import { fromBackend, pictureOf } from "./model.js";
+import { effectOf, fromBackend, pictureOf } from "./model.js";
 import { setPainter } from "./paint.js";
 import { demoDevices, demoHistory } from "./demo.js";
 import { loadThemes, applyAppearance, palette } from "./themes.js";
@@ -13,6 +13,7 @@ import { mountTitlebar } from "./titlebar.js";
 import * as select from "./layouts/select.js";
 import { lightEditor, startSession } from "./lighteditor.js";
 import * as schemes from "./schemes.js";
+import * as unified from "./unified.js";
 
 // 只有「展台」一种布局，不提供切换。body[data-layout=select] 仍然写上，主题 CSS 依赖它；
 // body[data-view] 是 home（主页）、device（设备页）或 settings（设置页）。
@@ -20,7 +21,7 @@ const LAYOUT = "select";
 
 // panel：设备页的详情卡片是否展开（从主页点进设备页时收起，切换设备、进出设置页时保持）
 // lightEdit：正在编辑灯光时的编辑会话（lighteditor.js），页面重画后接着用
-const S = { view: "home", backTo: "home", panel: false, lightEdit: null, wantsDarkButLight: false, devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], host: "Mac",
+const S = { view: "home", backTo: "home", panel: false, lightEdit: null, wantsDarkButLight: false, devices: [], selKey: null, section: "overview", editing: null, themes: [], themeErrors: [], deviceProblems: [], dynamic: [], host: "Mac",
   settings: { low_battery_alert: 20, names: {} }, images: {}, models: {} };
 const root = document.getElementById("root");
 const demoOn = () => !api.inApp || store.get("demo");
@@ -33,15 +34,18 @@ const withLabels = (list) => list.map((d) => ({ ...d, label: names()[d.key] || d
 const relabel = () => { S.devices = withLabels(S.devices); };
 
 async function refresh() {
-  if (demoOn()) S.devices = withLabels(demoDevices(S.host));
-  else {
+  if (demoOn()) {
+    S.devices = withLabels(demoDevices(S.host));
+    demoUnified = { ...demoUnified, done: {} }; // 演示设备每次都是新的，重新换一遍
+  } else {
     try {
       S.devices = withLabels((await api.listDevices()).map((r) => fromBackend(r, S.host)));
-      await loadProblems();
+      await Promise.all([loadProblems(), loadDynamic()]);
     }
     catch (e) { toast(`读取设备失败：${e}`, true); }
   }
   render();
+  applyUnified();
 }
 
 /** 用户正在操作：按着鼠标（拖滑块、涂键盘）、焦点在文字输入框里，或正在编辑按键。
@@ -58,13 +62,25 @@ let pending = null;
 function onBackend(raw) {
   if (demoOn()) return;
   pending = raw;
-  loadProblems().then(flushPending);
+  Promise.all([loadProblems(), loadDynamic()]).then(flushPending);
 }
 
 /** 设备数据文件的问题和这一轮的读写错误（每次读完设备后更新）。 */
 async function loadProblems() {
   S.deviceProblems = await api.deviceDataProblems().catch(() => S.deviceProblems);
 }
+/** 哪些设备的灯光正由 Windows 动态光效管着。返回变没变。 */
+async function loadDynamic() {
+  const now = await api.dynamicLighting().catch(() => []);
+  const changed = now.join() !== S.dynamic.join();
+  S.dynamic = now;
+  return changed;
+}
+// 从 Windows 设置切回来：用户可能刚开关过动态光效
+window.addEventListener("focus", async () => {
+  if (!demoOn() && await loadDynamic() && S.view === "device" && !busy()) render();
+});
+
 function flushPending() {
   if (!pending || busy()) return;
   const wasOffline = new Set(S.devices.filter((d) => d.online === false).map((d) => d.key));
@@ -72,7 +88,10 @@ function flushPending() {
   // 设备重连：键盘上的颜色可能在断开期间被改过，已读的几套作废，下次用到时重新读
   for (const d of S.devices) if (wasOffline.has(d.key) && d.online !== false) d.lighting?.loaded?.clear();
   pending = null;
+  // 重连的设备：上次没写成统一灯光的再试一次
+  for (const k of wasOffline) unifiedFailed.delete(k);
   render();
+  applyUnified();
 }
 // 在窗口外松开鼠标、或被系统打断时收不到 pointerup，靠 pointercancel / blur 复位
 const released = () => { pointerDown = false; setTimeout(flushPending, 300); };
@@ -119,6 +138,58 @@ function runOps(d, ops) {
   return next;
 }
 
+// ---------- 所有设备统一灯光（unified.js 算，这里写设备、存状态） ----------
+/** 演示设备的状态只放在内存里，不和真实设备的混在一起。 */
+let demoUnified = unified.EMPTY;
+const getUnified = () => (demoOn() ? demoUnified : unified.restore(store.get("unified")));
+const saveUnified = (U) => { if (demoOn()) demoUnified = U; else store.set("unified", U); };
+/** 写失败的设备：设备 key → 灯光标记。同一种灯光不反复重试，等设备重连、换了灯光或重启后再试。 */
+const unifiedFailed = new Map();
+let unifiedChain = Promise.resolve();
+
+/** 把统一灯光写到还没换成的设备上（一台一台写）。说明写了几台、哪台没成。 */
+function applyUnified() {
+  unifiedChain = unifiedChain.then(async () => {
+    const demo = demoOn();
+    const done = [], failed = [];
+    for (;;) {
+      const U = getUnified();
+      if (!U.on || demoOn() !== demo) break;
+      const mark = unified.markOf(U.light);
+      // 正在编辑灯光的那台先不动，编辑完再说
+      const d = unified.pending(U, S.devices).find((x) => unifiedFailed.get(x.key) !== mark && S.lightEdit?.key !== x.key);
+      if (!d) break;
+      try {
+        if (!d.demo) await runOps(d, unifiedOps(U.light));
+        saveUnified(unified.markDone(getUnified(), d.key, mark));
+        // 写的时候后台可能刷新过设备列表，改的是现在这一份
+        const L = S.devices.find((x) => x.key === d.key)?.lighting;
+        if (L) {
+          Object.assign(L, U.light);
+          store.patchMap("lights", d.key, { ...U.light, slot: L.slot });
+        }
+        done.push(d.label);
+      } catch (e) {
+        unifiedFailed.set(d.key, mark);
+        failed.push(`「${d.label}」${e}`);
+      }
+    }
+    if (failed.length) toast(`统一灯光没写成：${failed.join("；")}`, true);
+    else if (done.length) toast(`统一灯光已用到 ${done.join("、")}${demo ? "（演示）" : ""}`);
+    if ((done.length || failed.length) && !S.lightEdit && !busy()) render();
+  }).catch((e) => console.error("统一灯光：", e));
+  return unifiedChain;
+}
+const unifiedOps = (light) => [{ kind: "effect", effect: effectOf(light) }];
+
+/** 改统一灯光的状态：存下、重画、写设备。 */
+function changeUnified(U) {
+  unifiedFailed.clear();
+  saveUnified(U);
+  render();
+  applyUnified();
+}
+
 /** 灯光编辑器读写设备和方案用的接口；演示设备和浏览器预览时不碰设备，方案存在本地。 */
 function lightIO(d) {
   const demo = !!d.demo || !api.inApp;
@@ -133,6 +204,9 @@ function lightIO(d) {
     create: (name, layout, body) => schemes.create(demo, name, layout, body),
     rename: (id, name) => schemes.rename(demo, id, name),
     remove: (id) => schemes.remove(demo, id),
+    // 导入导出只在星枢里、对真实的方案库用
+    exportAll: demo ? null : () => api.exportSchemes(),
+    importText: demo ? null : (text) => api.importSchemes(text),
   };
 }
 
@@ -151,7 +225,7 @@ function endLightEdit() {
   setPainter(null);
   lightEditHooks?.exit();
   // 编辑区收起的动画结束后再重画（详情卡片里的灯光摘要换成刚保存的）
-  setTimeout(() => { if (!S.lightEdit) { render(); flushPending(); } }, 520);
+  setTimeout(() => { if (!S.lightEdit) { render(); flushPending(); applyUnified(); } }, 520);
 }
 /** 要离开编辑（Esc、返回、齿轮）：交给编辑器，有没保存的改动时它会先问。返回 true 表示正在编辑。 */
 const leaveLightEdit = () => { if (!S.lightEdit) return false; S.lightEdit.requestClose?.(); return true; };
@@ -369,6 +443,8 @@ function render() {
   setPainter(null);
   panelToggle = null;
   lightEditHooks = null;
+  // 离开了那台设备的灯光页：「统一灯光」没点确定就不算
+  if (S.view !== "device" || S.section !== "lighting" || S.askUnify !== S.selKey) S.askUnify = null;
   // 详情页的设备不在了（断开超过保留时间），回到主界面
   if (S.view === "device" && !selected()) Object.assign(S, { view: "home", editing: null });
   // 灯光编辑只属于那一台设备的设备页：离开了（设备断开等）就丢掉
@@ -399,12 +475,28 @@ function render() {
       palette: palette(currentTheme() ?? {}),
       preview: updateImages,
       close: endLightEdit,
-      commit: (dev, cur) => store.patchMap("lights", dev.key, { effect: cur.effect, color: cur.color, period: cur.period, bright: cur.bright, slot: cur.slot }),
+      shared: ["following", "waiting"].includes(unified.roleOf(getUnified(), d)),
+      commit: (dev, cur) => {
+        store.patchMap("lights", dev.key, { effect: cur.effect, color: cur.color, period: cur.period, bright: cur.bright, slot: cur.slot });
+        const before = getUnified(), after = unified.afterSave(before, dev.key, cur);
+        saveUnified(after);
+        return after.own[dev.key] && !before.own[dev.key] ? "自定义按键只能用在这台，已改成「这台单独设置」" : null;
+      },
     }),
     // 设置页记住是从哪一页进来的，返回时回到那里
     openSettings: () => leaveLightEdit() || go({ view: "settings", backTo: S.view === "settings" ? S.backTo : S.view, editing: null }),
     setDemo: (on) => { store.set("demo", on); refresh(); },
     ...actions,
+    // 灯光页：Windows 动态光效有没有在管这台、所有设备统一灯光
+    dynamicLighting: (d) => S.dynamic.includes(d.key),
+    openDynamicLightingSettings: () => api.openDynamicLightingSettings().catch((e) => toast(`打不开 Windows 设置：${e}`, true)),
+    unified: (d) => {
+      const U = getUnified();
+      return { role: unified.roleOf(U, d), light: U.light, canShare: unified.canShare(d), affected: unified.affected(U, d, S.devices), asking: S.askUnify === d.key };
+    },
+    askUnify: (d) => { S.askUnify = d?.key ?? null; render(); },
+    setUnified: (d, on) => { S.askUnify = null; changeUnified(on ? unified.turnOn(getUnified(), d) : unified.turnOff(getUnified())); },
+    setOwnLight: (d, own) => changeUnified(unified.setOwn(getUnified(), d.key, own)),
   };
   ctx.body = (d) => W.sectionBody(d, ctx.sections(d).some(([k]) => k === S.section) ? S.section : "overview", ctx);
   const scroll = root.querySelector("[data-part=panel]")?.scrollTop;

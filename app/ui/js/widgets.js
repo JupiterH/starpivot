@@ -215,6 +215,7 @@ export function lighting(d, ctx) {
       slider("Home 键亮度", { min: 0, max: 100, step: 5, value: L.home, fmt: (v) => `${v}%`, onInput: (v) => (L.home = v), onCommit: () => ctx.onLight(d) }));
   }
   const names = cachedSlotNames(d.key);
+  const U = ctx.unified(d);
   const detail = {
     off: "灯已关闭",
     static: `${L.color} · 亮度 ${L.bright}%`,
@@ -223,6 +224,9 @@ export function lighting(d, ctx) {
     custom: `键盘里的「${names[L.slot] || `第 ${L.slot + 1} 套`}」 · 亮度 ${L.customBright ?? 0} 档`,
   }[L.effect] ?? "";
   return h("div.stack", { part: "lighting" },
+    ctx.dynamicLighting(d) ? h("div.notice.light-notice", { part: "notice" },
+      h("span", {}, "Windows 动态光效正在管这台设备的灯光，在这里改的可能不生效，或过一会儿被盖掉。想用星枢调灯，先在 Windows 设置里关掉这台设备的动态光效。"),
+      h("button.btn.small", { type: "button", part: "button", onclick: ctx.openDynamicLightingSettings }, "打开 Windows 设置")) : null,
     d.note ? h("p.notice", { part: "notice" }, d.note) : null,
     h("div.light-now", {},
       h("i.le-effect-look", { "data-effect": L.effect, style: { "--c": L.color }, "aria-hidden": "true" }),
@@ -231,7 +235,34 @@ export function lighting(d, ctx) {
     h("button.btn.primary.light-edit", { type: "button", part: "button", onclick: () => ctx.startLightEdit(d) }, "编辑灯光"),
     h("p.muted", {}, L.effects.includes("custom")
       ? "可以换灯效、逐键涂色、存成方案或写进键盘里的几套。改动先在模型上预览，点「保存」才写进设备。"
-      : "改动先在模型上预览，点「保存」才写进设备。"));
+      : "改动先在模型上预览，点「保存」才写进设备。"),
+    unifiedLight(d, U, ctx));
+}
+
+/** 「所有设备统一灯光」开关；开着时每台设备可以单独设置。打开会改别的设备（键盘会存进键盘里），所以先列出来问一句。 */
+function unifiedLight(d, U, ctx) {
+  const on = U.role !== "off";
+  const name = (k) => `「${EFFECT_NAMES[k]}」`;
+  const say = {
+    off: U.canShare ? "把这台的灯效和颜色也用到别的设备上，以后一起换。" : "自定义按键的颜色没法用到别的设备。先换成常亮、呼吸或彩虹循环，再打开。",
+    following: "在任何一台跟着走的设备上改灯光，其余的都会一起换。",
+    waiting: d.online === false ? `这台现在离线，连上后换成${name(U.light?.effect)}。` : `还没换成${name(U.light?.effect)}。`,
+    own: "这台用自己的灯光，不跟着别的设备换。",
+    unsupported: `这台没有${name(U.light?.effect)}，保持原来的灯光。`,
+  }[U.role];
+  return h("div.light-unified", { part: "unified-light" },
+    h("label.st-check", {},
+      h("input", { type: "checkbox", checked: on || U.asking, disabled: !on && !U.canShare,
+        onchange: (e) => (on ? ctx.setUnified(d, false) : e.target.checked && U.affected.length ? ctx.askUnify(d) : ctx.setUnified(d, true)) }),
+      h("b", {}, "所有设备统一灯光")),
+    on ? h("label.st-check", {},
+      h("input", { type: "checkbox", checked: U.role === "own", onchange: (e) => ctx.setOwnLight(d, e.target.checked) }), "这台单独设置") : null,
+    U.asking && !on
+      ? h("div.notice.light-notice", { role: "alert" },
+        h("span", {}, `${U.affected.map((x) => x.label).join("、")} 也会换成${name(d.lighting.effect)}。键盘的灯效会存进键盘，里面存的几套自定义颜色不会动。`),
+        h("button.btn.small", { type: "button", part: "button", onclick: () => ctx.askUnify(null) }, "取消"),
+        h("button.btn.small.primary", { type: "button", part: "button", onclick: () => ctx.setUnified(d, true) }, "统一"))
+      : h("p.muted", {}, say));
 }
 
 // ---------- 性能 ----------
