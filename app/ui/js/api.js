@@ -34,6 +34,10 @@ export const hostOs = () => call("host_os").then((r) => r ?? (navigator.platform
 /** Windows 的强调色（"#rrggbb"）；读不到（macOS、浏览器预览）时是 null。 */
 export const systemAccent = () => call("system_accent").then((r) => r ?? null);
 
+/** 灯光正由 Windows 动态光效管着的设备（key）；不是 Windows 时是空的。 */
+export const dynamicLighting = () => call("dynamic_lighting").then((r) => r ?? []);
+export const openDynamicLightingSettings = () => call("open_dynamic_lighting_settings");
+
 /** 主题包里的本地文件 → 可在页面中加载的地址（asset 协议）。 */
 export const fileUrl = (path) => (inApp ? T.core.convertFileSrc(path) : path);
 
@@ -47,5 +51,8 @@ export const listSchemes = () => call("list_schemes").then((r) => r ?? []);
 export const createScheme = (name, layout, body) => call("create_scheme", { name, layout, body });
 export const renameScheme = (id, name) => call("rename_scheme", { id, name });
 export const deleteScheme = (id) => call("delete_scheme", { id });
+/** 全部方案导出到「下载」文件夹，返回文件路径；导入一个导出文件的内容，返回 { added, skipped }。 */
+export const exportSchemes = () => call("export_schemes");
+export const importSchemes = (text) => call("import_schemes", { text });
 export const slotNames = (key) => call("slot_names", { key }).then((r) => r ?? []);
 export const setSlotName = (key, slot, name) => call("set_slot_name", { key, slot, name });
