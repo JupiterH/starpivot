@@ -31,6 +31,7 @@ env:
   CARGO_TERM_COLOR: always
   # 只有推标签时有值
   RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+  SIGNED: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY && 'yes' || 'no' }}
 
 jobs:
   windows:
@@ -61,6 +62,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build ${TAURI_SIGNING_PRIVATE_KEY:+--config src-tauri/tauri.updater.conf.json}
+      - name: 核对更新签名（私钥、密码和公钥要配对）
+        if: env.SIGNED == 'yes'
+        working-directory: app
+        run: node scripts/release.js verify ../target/release/bundle
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
@@ -99,6 +104,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build --bundles app ${TAURI_SIGNING_PRIVATE_KEY:+--config src-tauri/tauri.updater.conf.json}
+      - name: 核对更新签名（私钥、密码和公钥要配对）
+        if: env.SIGNED == 'yes'
+        working-directory: app
+        run: node scripts/release.js verify ../target/release/bundle/macos
       - name: 打成 zip
         run: |
           ver=$(node -p "require('./app/src-tauri/tauri.conf.json').version")

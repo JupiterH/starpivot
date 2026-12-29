@@ -1,5 +1,6 @@
 // 发布用的脚本，package.yml 调用（在 app 目录运行）：
 //   node scripts/release.js check [标签]            检查版本号；给了标签时还检查标签和更新签名密钥
+//   node scripts/release.js verify <目录>          签过名的打包结束后，马上用公钥核对目录里每个安装包的签名
 //   node scripts/release.js manifest <标签> <目录>  用目录里的安装包和 .sig 生成更新清单 latest.json（放进同一目录）
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -71,6 +72,10 @@ export function manifest({ tag, files, pubkey, date }) {
   return { version, pub_date: date.toISOString(), platforms };
 }
 
+/** 目录（含子目录）里的文件：文件名 → 读内容的函数。 */
+const filesIn = (dir) => new Map(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
+  .map((f) => [basename(f.name), () => readFileSync(join(f.parentPath, f.name))]));
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [cmd, tag, dir] = process.argv.slice(2);
   const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
@@ -80,14 +85,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     found.forEach((p) => console.error(`::error::${p}`));
     if (found.length) process.exit(1);
     console.log(`版本号 ${conf.version} 没问题`);
+  } else if (cmd === "verify" && tag) {
+    const files = filesIn(tag), signed = [...files.keys()].filter((n) => files.has(`${n}.sig`));
+    if (!signed.length) throw new Error(`${tag} 里没有签过名的安装包`);
+    for (const n of signed) {
+      verifySignature(files.get(n)(), files.get(`${n}.sig`)().toString("utf8").trim(), conf.plugins.updater.pubkey, conf.version);
+      console.log(`签名核对通过：${n}`);
+    }
   } else if (cmd === "manifest" && tag && dir) {
-    const files = new Map(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
-      .map((f) => [basename(f.name), () => readFileSync(join(f.parentPath, f.name))]));
+    const files = filesIn(dir);
     const json = manifest({ tag, files, pubkey: conf.plugins.updater.pubkey, date: new Date() });
     writeFileSync(join(dir, "latest.json"), JSON.stringify(json, null, 2));
     console.log(JSON.stringify(json, null, 2));
   } else {
-    console.error("用法：release.js check [标签] | manifest <标签> <目录>");
+    console.error("用法：release.js check [标签] | verify <目录> | manifest <标签> <目录>");
     process.exit(2);
   }
 }
