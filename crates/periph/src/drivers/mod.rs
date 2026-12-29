@@ -9,7 +9,7 @@ use std::path::Path;
 
 use hidapi::HidApi;
 
-use crate::model::{DeviceInfo, KeyColor, Setting};
+use crate::model::{DeviceInfo, KeyColor, Notice, Setting};
 
 pub mod families;
 pub mod logitech;
@@ -43,6 +43,9 @@ impl ApplyError {
     }
 }
 
+/// 给某个 VID/PID 的卡片的提示（见 [`Driver::notices`]）。
+pub type IdNotice = ((u16, u16), Notice);
+
 pub trait Driver: Send {
     /// 驱动名，也写进 [`DeviceInfo::driver`]。
     fn id(&self) -> &'static str;
@@ -63,6 +66,12 @@ pub trait Driver: Send {
     /// 这一轮认领了、但没有作为设备返回的 VID/PID（例如键盘改用线连接时它的 2.4G 接收器）。
     /// 后面只补漏的驱动看到这些 ID 就不再显示，避免同一把键盘出现两张卡片。
     fn claimed_ids(&self) -> Vec<(u16, u16)> {
+        Vec::new()
+    }
+
+    /// 这一轮发现的、需要用户动手的问题：(VID/PID, 提示)。Hub 把它附到这个 VID/PID 的所有卡片上，
+    /// 不管是哪个驱动显示的（例如接收器不转发查询时，键盘由 families 显示成通用的「2.4G 键盘」）。
+    fn notices(&self) -> Vec<IdNotice> {
         Vec::new()
     }
 

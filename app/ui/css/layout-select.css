@@ -110,6 +110,8 @@
 .home-card[data-state~=low-battery] .hc-bar i { background: var(--bad); }
 .home-card[data-state~=offline] .hc-batt { opacity: .6; }
 .hc-status[data-state=charging] { color: var(--ink); }
+/* 需要用户动手的提示（例如重新插拔接收器） */
+.hc-status[data-state=alert] { color: var(--ink); font-weight: 700; }
 /* 卡片一张接一张淡入 */
 .home-card:nth-child(2) { animation-delay: 30ms; } .home-card:nth-child(3) { animation-delay: 60ms; } .home-card:nth-child(4) { animation-delay: 90ms; }
 .home-card:nth-child(5) { animation-delay: 120ms; } .home-card:nth-child(n+6) { animation-delay: 150ms; }

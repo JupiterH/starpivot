@@ -259,9 +259,11 @@ impl Hub {
         let mut fresh: Vec<(usize, DeviceInfo)> = Vec::new();
         let mut hid_ids: HashSet<(u16, u16)> = HashSet::new();
         self.claimed.clear();
+        let mut notices = HashMap::new();
         for (i, d) in self.drivers.iter_mut().enumerate() {
             let found = d.poll(&ctx);
             let claimed = d.claimed_ids();
+            notices.extend(d.notices());
             // 这个驱动读到的 VID/PID 等它这一轮全部处理完才算进去：只补漏的驱动只和**前面的**驱动比，
             // 不和自己比。否则它读到的第二台同型号设备（两个 Xbox 手柄、两只同款有线鼠标）会被当成重复藏掉
             let mut own_ids: Vec<(u16, u16)> = Vec::new();
@@ -299,6 +301,8 @@ impl Hub {
         self.history.save();
         for (_, d) in fresh.iter_mut() {
             d.eta = if d.online { self.history.estimate(&d.key) } else { None };
+            // 每轮重新填：保留下来的离线设备也要更新，问题解决后提示就消失
+            d.notice = d.vid.zip(d.pid).and_then(|id| notices.get(&id).cloned());
         }
 
         // 新设备按驱动链和驱动返回的顺序排在后面（不能按 HashMap 的遍历顺序，那是随机的）
@@ -367,13 +371,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::model::{Kind, Rate};
+    use crate::drivers::IdNotice;
+    use crate::model::{Kind, Notice, Rate};
 
     /// 假驱动：每轮返回 `out` 里的设备；改设置时依次返回 `results` 里的结果。
     #[derive(Clone, Default)]
     struct FakeDriver {
         out: Arc<Mutex<Vec<DeviceInfo>>>,
         claims: Arc<Mutex<Vec<(u16, u16)>>>,
+        notices: Arc<Mutex<Vec<IdNotice>>>,
         results: Arc<Mutex<VecDeque<Result<(), ApplyError>>>>,
         polls: Arc<AtomicUsize>,
         applies: Arc<AtomicUsize>,
@@ -389,6 +395,9 @@ mod tests {
         }
         fn claimed_ids(&self) -> Vec<(u16, u16)> {
             self.claims.lock().unwrap().clone()
+        }
+        fn notices(&self) -> Vec<IdNotice> {
+            self.notices.lock().unwrap().clone()
         }
         fn apply(&mut self, _ctx: &Ctx, _key: &str, _s: &Setting) -> Result<(), ApplyError> {
             self.applies.fetch_add(1, Ordering::SeqCst);
@@ -495,6 +504,33 @@ mod tests {
             vec![dev("families", "fam-dongle", Some((0x3151, 0x4011))), dev("families", "fam-other", Some((0x05AC, 0x024F)))];
         let keys: Vec<String> = hub(&[&ry, &fam]).hub.poll(false).into_iter().map(|d| d.key).collect();
         assert_eq!(keys, vec!["rongyuan:1021", "fam-other"]);
+    }
+
+    #[test]
+    fn notice_goes_to_every_card_of_that_receiver_and_clears_afterwards() {
+        // 接收器卡住：rongyuan 这一轮读不到 NJ98，families 显示通用卡片；两张卡片（一张是保留的离线读数）都带提示
+        let (ry, fam) = (FakeDriver::default(), FakeDriver::default());
+        *ry.out.lock().unwrap() = vec![dev("rongyuan", "rongyuan:1021", Some((0x3151, 0x4011)))];
+        let mut t = hub(&[&ry, &fam]);
+        let h = &mut t.hub;
+        assert!(h.poll(false).iter().all(|d| d.notice.is_none()));
+        ry.out.lock().unwrap().clear();
+        let notice = Notice { short: None, text: "重新插拔接收器".into() };
+        *ry.notices.lock().unwrap() = vec![((0x3151, 0x4011), notice.clone())];
+        *fam.out.lock().unwrap() =
+            vec![dev("families", "fam-dongle", Some((0x3151, 0x4011))), dev("families", "fam-other", Some((0x05AC, 0x024F)))];
+        let got: Vec<_> = h.poll(false).into_iter().map(|d| (d.key, d.online, d.notice)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("rongyuan:1021".into(), false, Some(notice.clone())),
+                ("fam-dongle".into(), true, Some(notice)),
+                ("fam-other".into(), true, None),
+            ]
+        );
+        // 恢复以后提示消失
+        ry.notices.lock().unwrap().clear();
+        assert!(h.poll(false).iter().all(|d| d.notice.is_none()));
     }
 
     #[test]

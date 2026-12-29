@@ -225,6 +225,7 @@ fn read_slot(
         zones,
         effect,
         eta: None,
+        notice: None,
         key_lighting: None,
         unverified: Vec::new(),
     };
