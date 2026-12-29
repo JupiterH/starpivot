@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hidpp::device::{Device, DeviceKind, Error as HidppError, LedZone, PING_TIMEOUT_ASLEEP, PING_TIMEOUT_FIRST, Presence};
-use hidpp::transport::{Endpoint, EndpointKind, LOGITECH_VID, discover_in};
+use hidpp::transport::{Endpoint, EndpointKind, LOGITECH_VID, PairedSlot, discover_in};
 
 use super::{ApplyError, Ctx, Driver};
 use crate::model::{DeviceInfo, Dpi, Kind, Rate, Setting, now, short_hash};
@@ -71,12 +71,12 @@ impl Driver for Logitech {
             if paired.is_none() && ep.is_receiver() {
                 self.no_pairing.insert(ep.instance.clone());
             }
-            let slots: Vec<(u8, Option<u32>)> = match paired {
-                Some(paired) => paired.iter().map(|p| (p.index, p.serial)).collect(),
+            let slots: Vec<(u8, Option<PairedSlot>)> = match paired {
+                Some(paired) => paired.into_iter().map(|p| (p.index, Some(p))).collect(),
                 None => ep.candidate_slots().into_iter().map(|i| (i, None)).collect(),
             };
-            for (idx, serial) in slots {
-                if let Some(info) = read_slot(&mut self.slots, ep, idx, serial, &mut self.problems, &mut self.stale) {
+            for (idx, pairing) in slots {
+                if let Some(info) = read_slot(&mut self.slots, ep, idx, pairing, &mut self.problems, &mut self.stale) {
                     self.keys.insert(info.key.clone(), (ep.instance.clone(), idx));
                     out.push(info);
                 }
@@ -128,7 +128,7 @@ fn read_slot(
     slots: &mut HashMap<SlotId, Slot>,
     ep: &Endpoint,
     idx: u8,
-    serial: Option<u32>,
+    pairing: Option<PairedSlot>,
     problems: &mut Vec<String>,
     stale: &mut bool,
 ) -> Option<DeviceInfo> {
@@ -156,7 +156,7 @@ fn read_slot(
     }
 
     let mut d = Device::with_features(&ep.transport, idx, std::mem::take(&mut slot.features));
-    let unit = d.unit_id().ok().flatten().or(serial);
+    let unit = d.unit_id().ok().flatten().or(pairing.and_then(|p| p.serial));
     if slot.unit.is_some() && unit.is_some() && unit != slot.unit {
         // 槽位换了一台设备：缓存全部作废
         *slot = Slot::default();
@@ -218,6 +218,7 @@ fn read_slot(
         source: "HID++".into(),
         vid: Some(LOGITECH_VID),
         pid: Some(ep.transport.product_id),
+        wpid: pairing.map(|p| p.wpid),
         battery,
         dpi,
         rate,

@@ -48,6 +48,24 @@
 - `hid_fingerprint()`：重新枚举并返回设备列表的指纹。桌面端每 3 秒比较一次，变了就马上读一轮（实测每次约 2 ms）；
 - `diagnostics()`：诊断信息，给用户复制去申请支持新设备（界面「复制诊断信息」，配 `.github/ISSUE_TEMPLATE/new-device.yml`）。包括星枢和系统版本、已显示的设备、各驱动的只读查询（`Driver::diagnose`，例如容源向 VID 3151 的厂商集合问设备 ID）、没有专用驱动的 USB / 蓝牙 HID 设备（只由 usb、system 通用驱动显示的也算）。不含序列号和系统路径。
 
+### Windows 动态光效
+
+`Hub::dynamic_lighting()`（`crates/periph/src/dynamic_lighting.rs`）返回灯光正由 Windows 动态光效管着的在线设备，灯光页据此提示。只读取系统信息，不向设备发送任何内容，也不修改系统设置。以下两个条件同时成立才算：
+
+1. 设备在系统中有 HID LampArray 集合（用途页 0x59、用途 0x01，微软的 [`LampArray`](https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/lighting-dynamic-lamparray) 接口也按此枚举）。按 VID/PID 和星枢的设备对应；接在罗技接收器后面的设备用无线产品 ID（`DeviceInfo::wpid`）比较，因为该集合是罗技服务另建的虚拟设备，PID 与接收器不同。
+2. 动态光效处于开启状态：`HKCU\Software\Microsoft\Lighting` 的 `AmbientLightingEnabled` 不为 0，且该设备自己的开关（`Devices\<设备实例>` 下的同名值）没有关闭。
+
+依据和限制（2026-12-29，Windows 11 内部版本 26300）：
+
+- 微软没有公开「当前由谁控制灯光」的接口。`LampArray.IsAvailable` 表示**本进程**能否控制，不能用于判断。
+- 上述注册表值没有写入微软的文档。依据是系统设置页的处理模块 `SettingsHandlers_Lighting.dll` 和 `Windows.Devices.Lights.dll` 都使用它。读不到时不提示；以后的 Windows 版本若改变它的含义，需要重新核对。
+- 罗技的[说明](https://support.logi.com/hc/articles/20684693000471)：动态光效开启时由 Windows 控制灯光，G HUB 中的灯光设置会被锁住。
+- 已在 G Pro Wireless（接收器 046D:C539，LampArray 046D:4079）上验证；有线和蓝牙连接没有验证。
+
+### 灯光方案文件
+
+「灯光 → 编辑灯光 → 方案」里的「导出」把全部方案存成一个 JSON 文件，「导入」读回来。格式和检查规则写在 `crates/periph/src/schemes.rs` 开头：`format` 固定为 `starpivot-light-schemes`，`version` 目前是 1。有一处不对就整个文件都不导入，已有的方案不受影响；完全相同的方案会跳过，同名但内容不同的在名字后加编号。单键方案按 `layout`（键位数据名）只给同一种键盘使用。
+
 ### 新增一个驱动
 
 要接新的键盘，先看 [ADR 0001：键盘怎么适配](adr/0001-keyboard-adaptation.md)：协议按芯片方案写一次，型号和键位靠数据。

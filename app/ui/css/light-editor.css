@@ -81,6 +81,7 @@
 .le-scheme-act:last-child { padding-right: 9px; }
 .le-scheme-act:hover { color: var(--ink); }
 .le-scheme-act[data-state~=armed] { color: var(--bad); font-weight: 800; }
+.le-transfer { display: inline-flex; gap: 6px; margin-left: auto; }
 .le-pager { display: inline-flex; align-items: center; gap: 4px; }
 
 /* 单键：选中的键描边，拖选的框 */
@@ -93,6 +94,11 @@
 .light-now .le-effect-look { width: 40px; height: 40px; border-radius: 50%; }
 .light-origin { white-space: nowrap; }
 .light-edit { justify-self: start; }
+.light-notice { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.light-notice > span { flex: 1 1 100%; }
+.light-unified { display: grid; gap: 8px; padding-top: 14px; border-top: 1.5px solid var(--line); }
+.light-unified .st-check { justify-self: start; cursor: pointer; }
+.light-unified .st-check:has(:disabled) { cursor: default; color: var(--muted); }
 
 @media (max-height: 700px) {
   .light-editor { gap: 6px; padding: 8px 14px 10px; }

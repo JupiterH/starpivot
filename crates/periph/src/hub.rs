@@ -174,6 +174,13 @@ impl Hub {
         self.order.iter().filter_map(|k| self.known.get(k)).map(|(_, d)| d.clone()).collect()
     }
 
+    /// 灯光正由 Windows 动态光效管着的在线设备（key）。只看系统的设备列表和注册表，不读设备。
+    pub fn dynamic_lighting(&self) -> Vec<String> {
+        let lit: Vec<DeviceInfo> =
+            self.devices().into_iter().filter(|d| d.online && (!d.zones.is_empty() || d.key_lighting.is_some())).collect();
+        crate::dynamic_lighting::controlled_devices(&self.api, &lit)
+    }
+
     /// 某台设备最近 `hours` 小时的电量历史。
     pub fn history(&self, key: &str, hours: u64) -> Vec<Point> {
         self.history.points(key, now().saturating_sub(hours * 3600))

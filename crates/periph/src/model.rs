@@ -86,6 +86,8 @@ pub struct DeviceInfo {
     /// USB / 蓝牙的厂商 ID 和产品 ID（知道时）。
     pub vid: Option<u16>,
     pub pid: Option<u16>,
+    /// 无线产品 ID（罗技接收器配对寄存器里的 wpid，知道时）。接在接收器后面的设备，`pid` 是接收器的。
+    pub wpid: Option<u16>,
     pub battery: Option<Battery>,
     pub dpi: Option<Dpi>,
     pub rate: Option<Rate>,
@@ -145,6 +147,7 @@ impl DeviceInfo {
             source: String::new(),
             vid: None,
             pid: None,
+            wpid: None,
             battery: None,
             dpi: None,
             rate: None,

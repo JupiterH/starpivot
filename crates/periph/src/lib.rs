@@ -9,6 +9,7 @@
 
 pub mod alerts;
 pub mod drivers;
+mod dynamic_lighting;
 pub mod history;
 pub mod hub;
 pub mod model;
