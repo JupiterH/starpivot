@@ -10,7 +10,7 @@
 //!   periph led off [--name 关键字]
 //!   periph custom <第几套 1–N> <亮度 0–4> [--name 关键字]   切到自定义灯色
 //!   periph keys [--name 关键字]           列出当前这套自定义灯色里有颜色的键
-//!   periph paint <第几套 1–N> <键码> <RRGGBB> [--name 关键字]   改一个键的颜色（键码同界面键位数据）
+//!   periph paint <第几套 1–N> <键码> <RRGGBB> [--name 关键字]   须先切到目标套，再改一个键的颜色（键码同界面键位数据）
 //! 环境变量 PERIPH_DEVICES_DIR 指定额外的设备数据文件夹。
 
 use std::path::PathBuf;

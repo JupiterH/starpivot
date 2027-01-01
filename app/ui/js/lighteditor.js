@@ -29,7 +29,7 @@ export function startSession(d) {
   return {
     key: d.key, draft, applied: clone(draft.base), live: false,
     tool: "brush", sel: new Set(), brush: L.brush ?? L.color, tab: "color",
-    conflict: null, confirm: null, naming: null, loading: false, busy: false,
+    conflict: null, confirm: null, naming: null, loading: false, busy: false, readError: false, liveChain: Promise.resolve(), liveTimer: null,
     names: [], schemes: [], page: 0, writeTo: L.slot ?? 0,
   };
 }
@@ -64,23 +64,23 @@ export function lightEditor(d, E, io, ui) {
   };
 
   // 同时在设备上预览：改动停 250 毫秒后写进设备，一次只写一批
-  let liveChain = Promise.resolve();
+  const locked = () => E.loading || E.busy || E.readError || !!E.conflict;
+  const ready = () => !L.live || E.draft.cur.effect !== "custom" || Object.hasOwn(E.draft.base.keys, E.draft.cur.slot);
   const toDevice = (target) => {
-    liveChain = liveChain.then(async () => {
+    E.liveChain = E.liveChain.then(async () => {
       const ops = writePlan({ base: E.applied, cur: target });
       if (!ops.length) return;
       await io.run(ops);
       E.applied = clone(target);
     }).catch((e) => toast(`没写进设备：${e}`, true));
-    return liveChain;
+    return E.liveChain;
   };
-  let liveTimer = null;
-  const scheduleLive = () => { clearTimeout(liveTimer); liveTimer = setTimeout(() => toDevice(E.draft.cur), 250); };
+  const scheduleLive = () => { clearTimeout(E.liveTimer); E.liveTimer = setTimeout(() => toDevice(E.draft.cur), 250); };
 
   /** 草稿变了：预览、（打开时）写设备、重画编辑区。redraw = false 用在拖滑块、涂键这种连续操作中。 */
   const changed = (redraw = true) => {
     show(E.draft.cur);
-    if (E.live) scheduleLive();
+    if (E.live && ready() && !locked()) scheduleLive();
     if (redraw) draw();
   };
 
@@ -88,13 +88,18 @@ export function lightEditor(d, E, io, ui) {
   /** 读第 slot 套（键盘要先切过去才读得到），合进草稿；和草稿冲突时记下来让用户选。 */
   async function loadSlot(slot, force = false) {
     if (!L.live || (!force && E.draft.base.keys[slot])) return;
-    E.loading = true; draw();
+    if (E.loading || E.busy) return;
+    clearTimeout(E.liveTimer);
+    E.loading = true; E.readError = false; draw();
     try {
+      await E.liveChain;
       if (!(E.applied.effect === "custom" && E.applied.slot === slot)) {
         await io.run([{ kind: "custom", slot, brightness: E.applied.customBright }]);
         E.applied = { ...E.applied, effect: "custom", slot };
       }
       const pic = normPicture(await io.read(slot));
+      // 聚焦时读到的可能正是自己的实时预览，不能用它替换取消时的原始颜色。
+      if (E.live && E.applied.keys[slot] && !mismatches(E.applied.keys[slot], pic).length) return;
       E.applied.keys[slot] = pic;
       L.loaded?.add(slot);
       const r = readBack(E.draft, slot, pic);
@@ -102,17 +107,21 @@ export function lightEditor(d, E, io, ui) {
       else E.draft = r.draft;
       show(E.draft.cur);
     } catch (e) {
+      E.readError = true;
       toast(`读键盘第 ${slot + 1} 套的颜色失败：${e}`, true);
-    } finally { E.loading = false; draw(); }
+    } finally {
+      E.loading = false; draw();
+      if (E.live && !locked() && ready()) scheduleLive();
+    }
   }
 
   // ---------- 保存、取消 ----------
   async function save() {
-    if (E.busy) return;
+    if (locked() || !ready()) return;
     E.busy = true; E.confirm = null; draw();
-    clearTimeout(liveTimer);
+    clearTimeout(E.liveTimer);
     try {
-      await liveChain;
+      await E.liveChain;
       const cur = E.draft.cur;
       await io.run(writePlan({ base: E.applied, cur }));
       E.applied = clone(cur);
@@ -139,18 +148,29 @@ export function lightEditor(d, E, io, ui) {
   }
 
   /** 放弃草稿：界面回到打开时的样子；设备被改过（同时预览、读别的套时切过去）就恢复原样。 */
-  function discard() {
-    clearTimeout(liveTimer);
-    show(E.draft.base);
-    const base = E.draft.base;
-    liveChain.then(() => io.run(writePlan({ base: E.applied, cur: base })))
-      .catch((e) => toast(`没能把设备恢复原样：${e}`, true));
-    ui.close();
+  async function discard() {
+    if (E.busy || E.loading) return;
+    clearTimeout(E.liveTimer);
+    E.busy = true; draw();
+    try {
+      await E.liveChain;
+      // 冲突尚未解决就退出时，保留键盘上外部修改的颜色。
+      const base = E.conflict
+        ? resolveConflict(E.draft, E.conflict.slot, E.conflict.picture, "device").base
+        : E.draft.base;
+      await io.run(writePlan({ base: E.applied, cur: base }));
+      show(base);
+      ui.close();
+    } catch (e) {
+      E.busy = false; draw();
+      toast(`没能把设备恢复原样：${e}`, true);
+    }
   }
 
   /** 要离开编辑（取消、Esc、返回）：有没保存的改动时先问。 */
   E.requestClose = () => {
-    if (E.busy) return;
+    if (E.busy || E.loading) return;
+    if (E.confirm === "restore") { E.confirm = null; draw(); return; }
     if (isDirty(E.draft)) { E.confirm = "leave"; draw(); return; }
     discard();
   };
@@ -181,6 +201,7 @@ export function lightEditor(d, E, io, ui) {
   const restyle = () => els.forEach((el, code) => styleKey(el, code));
   /** 涂一些键：画笔用当前颜色，橡皮擦掉。 */
   const paint = (codes, color) => {
+    if (locked() || !ready()) return;
     E.draft = paintKeys(E.draft, codes, color);
     for (const c of codes) { const el = els.get(c); if (el) styleKey(el, c); }
     show(E.draft.cur);
@@ -359,22 +380,33 @@ export function lightEditor(d, E, io, ui) {
       h("div.le-row", {}, h("span.le-label", {}, "写入"),
         h("select.text.le-select", { "aria-label": "写入哪一套", onchange: (e) => { E.writeTo = +e.target.value; } },
           Array.from({ length: n }, (_, i) => h("option", { value: i, selected: i === E.writeTo }, slotLabel(E.names, i)))),
-        h("button.btn.small", { type: "button", disabled: E.busy || !keys, title: "把编辑器里这一套的颜色整套写进键盘的那一套（覆盖原来的）",
-          onclick: () => writeSlot(E.writeTo) }, "写入槽位")));
+        h("button.btn.small", { type: "button", disabled: locked() || !ready() || !keys, title: "把编辑器里这一套的颜色整套写进键盘的那一套（覆盖原来的）",
+          onclick: () => writeSlot(E.writeTo) }, "写入槽位"),
+        L.live && !io.demo ? h("button.btn.small", { type: "button", disabled: locked() || !ready(),
+          title: "恢复当前正在编辑的槽位首次备份的颜色", onclick: () => { E.confirm = "restore"; draw(); } }, "恢复备份") : null));
   }
 
   /** 把草稿里这一套的颜色整套写进键盘第 slot 套，读回核对，再切回原来的灯效。 */
-  async function writeSlot(slot) {
-    if (E.busy) return;
+  async function writeSlot(slot, restore = false) {
+    if (locked() || !ready()) return;
+    clearTimeout(E.liveTimer);
+    E.confirm = null;
     E.busy = true; draw();
     try {
-      await liveChain;
-      const want = { ...pic() };
-      // 整套照搬，旋钮的灯也算：有键盘矩阵就写矩阵里的每个位置（后端碰到不认识的键会整批不写），没有（演示设备）按键位图
-      const codes = L.matrix?.length ? [...new Set(L.matrix.filter(Boolean))] : keys.map((k) => k.code);
-      const colors = codes.map((code) => ({ code, rgb: want[code] ? hexRgb(want[code]) : [0, 0, 0] }));
+      await E.liveChain;
       const before = clone(E.applied);
-      await io.run([{ kind: "custom", slot, brightness: E.draft.cur.customBright }, { kind: "keys", slot, colors }]);
+      const brightness = E.draft.cur.customBright;
+      await io.run([{ kind: "custom", slot, brightness }]);
+      E.applied = { ...clone(before), effect: "custom", slot, customBright: brightness };
+      let want;
+      if (restore) {
+        want = normPicture(await io.restore(slot));
+      } else {
+        want = { ...pic() };
+        const codes = L.matrix?.length ? [...new Set(L.matrix.filter(Boolean))] : keys.map((k) => k.code);
+        const colors = codes.map((code) => ({ code, rgb: want[code] ? hexRgb(want[code]) : [0, 0, 0] }));
+        await io.run([{ kind: "keys", slot, colors }]);
+      }
       if (!io.demo) {
         const got = normPicture(await io.read(slot));
         const bad = mismatches(want, got);
@@ -383,12 +415,13 @@ export function lightEditor(d, E, io, ui) {
       // 第 slot 套现在就是这些颜色：草稿两边和设备状态都记上；再把键盘切回写入之前的样子
       E.draft = { base: { ...E.draft.base, keys: { ...E.draft.base.keys, [slot]: { ...want } } }, cur: { ...E.draft.cur, keys: { ...E.draft.cur.keys, [slot]: { ...want } } } };
       before.keys[slot] = { ...want };
-      E.applied = { ...clone(before), effect: "custom", slot };
+      E.applied.keys[slot] = { ...want };
       await io.run(writePlan({ base: E.applied, cur: before }));
       E.applied = before;
       if (L.pictures) L.pictures[slot] = { ...want };
       L.loaded?.add(slot);
-      toast(`已写入键盘的「${slotLabel(E.names, slot)}」${io.demo ? "（演示）" : "，读回核对一致"}`);
+      show(E.draft.cur);
+      toast(`${restore ? "已恢复" : "已写入"}键盘的「${slotLabel(E.names, slot)}」${io.demo ? "（演示）" : "，读回核对一致"}`);
     } catch (e) {
       toast(`写入失败：${e}`, true);
     } finally { E.busy = false; draw(); }
@@ -476,11 +509,23 @@ export function lightEditor(d, E, io, ui) {
   // ---------- 整块 ----------
   /** 要用户拿主意的提示：占掉标题栏右边（不另起一行，矮窗口里编辑区不会被撑高）。 */
   function notices() {
+    if (E.confirm === "restore") {
+      const slot = E.draft.cur.slot;
+      return h("div.notice.le-notice", { role: "alert" },
+        h("span", {}, `用首次备份覆盖「${slotLabel(E.names, slot)}」及当前草稿？`),
+        h("button.btn.small", { type: "button", onclick: () => { E.confirm = null; draw(); } }, "取消"),
+        h("button.btn.small.primary", { type: "button", onclick: () => writeSlot(slot, true) }, "确认恢复"));
+    }
+    if (E.readError && E.confirm !== "leave") {
+      return h("div.notice.le-notice", { role: "alert" }, h("span", {}, "未读到槽位，已暂停编辑"),
+        h("button.btn.small", { type: "button", onclick: () => loadSlot(E.draft.cur.slot, true) }, "重新读取"),
+        h("button.btn.small", { type: "button", onclick: () => E.requestClose() }, "取消"));
+    }
     if (E.confirm === "leave") {
       return h("div.notice.le-notice", { role: "alert" }, h("span", {}, "有没保存的改动。"),
         h("button.btn.small", { type: "button", onclick: () => { E.confirm = null; discard(); } }, "放弃改动"),
         h("button.btn.small", { type: "button", onclick: () => { E.confirm = null; draw(); } }, "继续编辑"),
-        h("button.btn.small.primary", { type: "button", onclick: save }, "保存"));
+        h("button.btn.small.primary", { type: "button", disabled: locked() || !ready(), onclick: save }, "保存"));
     }
     if (E.conflict) {
       const { slot, picture } = E.conflict;
@@ -494,11 +539,13 @@ export function lightEditor(d, E, io, ui) {
   }
 
   function draw() {
+    if (E.redraw && E.redraw !== draw) return E.redraw();
     setPainter(null);
     const c = E.draft.cur;
     const showBoard = c.effect === "custom" && keys;
     const dirty = isDirty(E.draft);
-    if (showBoard) setPainter({ begin: beginStroke, paintKey: (code) => onKey(code), end: endStroke });
+    const blocked = locked() || !ready() || ["restore", "leave"].includes(E.confirm);
+    if (showBoard && !blocked) setPainter({ begin: beginStroke, paintKey: (code) => onKey(code), end: endStroke });
     const tabs = [["color", "灯效和颜色"], ["slots", slotted ? "槽位和方案" : "方案"]];
     const note = notices();
     put(root,
@@ -508,17 +555,18 @@ export function lightEditor(d, E, io, ui) {
           : h("b.le-title", {}, "编辑灯光"),
         note ?? [h("span.le-state", { state: dirty ? "dirty" : null }, E.busy ? "正在写入…" : E.loading ? "正在读键盘…" : dirty ? "草稿 · 还没保存" : "没有改动"),
         h("label.le-live", { title: "打开后改动会马上写进设备；取消时恢复原样" },
-          h("input", { type: "checkbox", checked: E.live, disabled: io.demo,
+          h("input", { type: "checkbox", checked: E.live, disabled: io.demo || blocked,
             onchange: (e) => {
               E.live = e.target.checked;
+              clearTimeout(E.liveTimer);
               if (E.live) toDevice(E.draft.cur); else toDevice(E.draft.base);
               draw();
             } }),
           "同时在设备上预览"),
         h("div.le-actions", {},
-          h("button.btn", { type: "button", disabled: E.busy, onclick: () => E.requestClose() }, "取消"),
-          h("button.btn.primary", { type: "button", disabled: E.busy || (!dirty && !E.live), onclick: save }, "保存"))]),
-      h("div.le-body", { state: showBoard ? "board" : null },
+          h("button.btn", { type: "button", disabled: E.busy || E.loading, onclick: () => E.requestClose() }, "取消"),
+          h("button.btn.primary", { type: "button", disabled: blocked || (!dirty && !E.live), onclick: save }, "保存"))]),
+      h("div.le-body", { inert: blocked, state: showBoard ? "board" : null },
         showBoard ? h("div.le-left", {}, board(), keyTools()) : null,
         h("div.le-side", {},
           h("div.seg.le-tabs", { role: "tablist" }, tabs.map(([t, label]) =>
@@ -528,6 +576,7 @@ export function lightEditor(d, E, io, ui) {
             : [c.effect === "custom" && slotted ? slots() : null, schemes()])));
   }
 
+  E.redraw = draw;
   // 打开时：读一次方案和套名；键盘正用自定义灯色的话，读一次当前这一套（和草稿比，冲突时提示）
   Promise.all([io.schemes(), slotted ? io.slotNames() : []]).then(([s, n]) => { E.schemes = s; E.names = n; draw(); }).catch(() => {});
   if (E.draft.cur.effect === "custom" && L.live && !E.readOnOpen) { E.readOnOpen = true; E.readAt = Date.now(); loadSlot(E.draft.cur.slot, true); }
@@ -535,7 +584,7 @@ export function lightEditor(d, E, io, ui) {
   E.dispose?.();
   const onFocus = () => {
     const a = E.applied, c = E.draft.cur;
-    if (!L.live || E.busy || E.loading || E.conflict || a.effect !== "custom" || c.effect !== "custom" || a.slot !== c.slot) return;
+    if (!L.live || locked() || E.confirm || a.effect !== "custom" || c.effect !== "custom" || a.slot !== c.slot) return;
     if (Date.now() - (E.readAt ?? 0) < 3000) return;
     E.readAt = Date.now();
     loadSlot(c.slot, true);

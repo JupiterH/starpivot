@@ -71,17 +71,24 @@ function changedCodes(a = {}, b = {}) {
  * 改了好几套时，每一套都先切过去再写（键盘只核对得了正在用的那一套），最后停在选中的那一套。
  */
 function plan(from, to) {
-  if (to.effect !== "custom") {
-    const a = from.effect === "custom" ? null : JSON.stringify(effectOf(from));
-    const b = effectOf(to);
-    return b && JSON.stringify(b) !== a ? [{ kind: "effect", effect: b }] : [];
-  }
   const keysOp = (slot) => {
     const codes = changedCodes(from.keys[slot], to.keys[slot]);
     return codes.length ? { kind: "keys", slot, colors: codes.map((code) => ({ code, rgb: to.keys[slot]?.[code] ? hexRgb(to.keys[slot][code]) : [0, 0, 0] })) } : null;
   };
   const custom = (slot) => ({ kind: "custom", slot, brightness: to.customBright });
   const ops = [];
+  // 即使最后回到常亮等整体灯效，也要先恢复预览时改过的各套颜色。
+  if (to.effect !== "custom") {
+    for (const slot of Object.keys(to.keys).map(Number)) {
+      const change = keysOp(slot);
+      if (change) ops.push(custom(slot), change);
+    }
+    const effect = effectOf(to);
+    if (effect && (ops.length || from.effect === "custom" || JSON.stringify(effectOf(from)) !== JSON.stringify(effect))) {
+      ops.push({ kind: "effect", effect });
+    }
+    return ops;
+  }
   const others = Object.keys(to.keys).map(Number).filter((s) => s !== to.slot && keysOp(s)).sort((a, b) => a - b);
   for (const s of others) ops.push(custom(s), keysOp(s));
   if (from.effect !== "custom" || from.slot !== to.slot || from.customBright !== to.customBright || others.length) ops.push(custom(to.slot));
@@ -106,6 +113,7 @@ export const isDirty = (draft) => writePlan(draft).length > 0;
 export function readBack(draft, slot, picture) {
   const pic = normPicture(picture);
   const base = draft.base.keys[slot];
+  if (!base && Object.hasOwn(draft.cur.keys, slot)) return { status: "conflict", draft };
   if (!base) return { status: "adopted", draft: setSlotPicture(draft, slot, pic) };
   if (!changedCodes(base, pic).length) return { status: "same", draft };
   if (!changedCodes(base, draft.cur.keys[slot]).length) return { status: "adopted", draft: setSlotPicture(draft, slot, pic) };

@@ -77,8 +77,7 @@ impl Driver for Logitech {
             };
             for (idx, pairing) in slots {
                 if let Some(info) = read_slot(&mut self.slots, ep, idx, pairing, &mut self.problems, &mut self.stale) {
-                    self.keys.insert(info.key.clone(), (ep.instance.clone(), idx));
-                    out.push(info);
+                    record_device(&mut out, &mut self.keys, info, (ep.instance.clone(), idx));
                 }
             }
         }
@@ -270,5 +269,36 @@ fn conn_of(ep: &Endpoint) -> String {
         EndpointKind::Headset => "无线接收器".into(),
         EndpointKind::Bluetooth => "蓝牙".into(),
         EndpointKind::Wired => "USB".into(),
+    }
+}
+
+// 接收器可能仍保留同一设备的离线读数。展示和写入必须选中同一条连接。
+fn record_device(out: &mut Vec<DeviceInfo>, routes: &mut HashMap<String, SlotId>, info: DeviceInfo, route: SlotId) {
+    if let Some(old) = out.iter_mut().find(|d| d.key == info.key) {
+        if old.online || (!info.online && old.seen_at >= info.seen_at) {
+            return;
+        }
+        routes.insert(info.key.clone(), route);
+        *old = info;
+    } else {
+        routes.insert(info.key.clone(), route);
+        out.push(info);
+    }
+}
+
+#[test]
+fn online_route_wins_in_both_enumeration_orders() {
+    for first in [true, false] {
+        let mut out = Vec::new();
+        let mut routes = HashMap::new();
+        for online in [first, !first] {
+            let mut info = DeviceInfo::basic("logitech", "unit".into(), "G".into(), Kind::Mouse);
+            info.online = online;
+            let route = if online { "usb" } else { "receiver" };
+            record_device(&mut out, &mut routes, info, (route.into(), 1));
+        }
+        assert_eq!(out.len(), 1);
+        assert!(out[0].online);
+        assert_eq!(routes[&out[0].key].0, "usb");
     }
 }

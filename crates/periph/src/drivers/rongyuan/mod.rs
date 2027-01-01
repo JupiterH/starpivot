@@ -247,7 +247,9 @@ impl Driver for Rongyuan {
                 let cache_key = (key.to_string(), *slot);
                 let mut cached = self.pictures.remove(&cache_key);
                 let result = conn.write_key_colors(*slot, &changes, &mut cached);
-                if let Some(p) = cached {
+                if result.is_ok()
+                    && let Some(p) = cached
+                {
                     self.pictures.insert(cache_key, p);
                 }
                 result
@@ -607,14 +609,12 @@ impl Conn<'_> {
         })
     }
 
-    /// 改第 `slot` 套里一些键的颜色，写完读回核对。只核对得了键盘当前正在用的那一套（只读得到当前那套）；
-    /// 改的是别的套时只写不核对。键多就整张写（底图用缓存，没有才读），键少就逐键写。
-    /// 写入和核对都经同一条无线通道，和按键信号抢带宽，所以能省的往返都省：核对每块只读一次。
+    /// 只有当前槽位可读回核对，必须先确认槽位再写入。
     fn write_key_colors(&self, slot: u8, changes: &[(u8, [u8; 3])], cache: &mut Option<Vec<u8>>) -> Result<(), ApplyError> {
         let f = self.f;
-        let active = self.read(f.cmd.get_light).as_deref().and_then(|l| picture_slot(f, l)) == Some(slot);
+        require_active_slot(f, self.read(f.cmd.get_light).as_deref(), slot)?;
         let fail = |m: &str| ApplyError::Failed(m.into());
-        if changes.len() > BULK_KEYS && active {
+        if changes.len() > BULK_KEYS {
             let mut picture = match cache.take() {
                 Some(p) => p,
                 None => self.read_picture().ok_or_else(|| fail("读自定义灯色失败"))?,
@@ -639,18 +639,11 @@ impl Conn<'_> {
                     .map_err(|e| ApplyError::Failed(format!("写入失败：{e}")))?;
                 std::thread::sleep(gap);
             }
-            if !active {
-                // 改的不是键盘当前那一套，读不回来核对，写完就算
-                todo.clear();
-                break;
-            }
             // 只读回改到的那几块。键盘要过一会儿才生效（有线约 200–300 ms 后才读得到新颜色，2026-12-05 实测），
             // 所以在 confirm_within 内反复读，读不到才重写
             let deadline = Instant::now() + f.timing.confirm_within;
             loop {
-                let mut chunks: Vec<u8> = todo.iter().map(|(i, _)| (*i as usize * 3 / 64) as u8).collect();
-                chunks.sort_unstable();
-                chunks.dedup();
+                let chunks = changed_chunks(&todo);
                 let mut read_back = vec![0u8; f.picture.len()];
                 for c in chunks {
                     let data = self.raw_read(&[f.cmd.get_picture, 0, c]).ok_or_else(|| fail("读回核对失败"))?;
@@ -768,6 +761,26 @@ fn parse_dongle_status(r: &[u8]) -> Option<bool> {
         2 => Some(*r.get(4)? == 0),
         _ => None,
     }
+}
+
+fn require_active_slot(f: &Family, light: Option<&[u8]>, slot: u8) -> Result<(), ApplyError> {
+    let light = light.filter(|r| r.len() > 4).ok_or_else(|| ApplyError::Failed("无法确认当前灯光槽位，未写入，请重试".into()))?;
+    if picture_slot(f, light) != Some(slot) {
+        return Err(ApplyError::Failed(format!("请先切换至自定义灯色第 {} 套再写入", u16::from(slot) + 1)));
+    }
+    Ok(())
+}
+
+// 每个键有连续三个字节，可能分属相邻两块。
+fn changed_chunks(changes: &[(u8, [u8; 3])]) -> Vec<u8> {
+    let mut chunks = Vec::new();
+    for &(i, _) in changes {
+        let start = usize::from(i) * 3;
+        chunks.extend((start / 64) as u8..=((start + 2) / 64) as u8);
+    }
+    chunks.sort_unstable();
+    chunks.dedup();
+    chunks
 }
 
 /// 读回的某个键是不是写入的颜色。经接收器时每块第 0 字节偶尔被清成 0：落在块首、读到 0 的那个字节不算数。
@@ -1057,6 +1070,24 @@ fn parse_report_rate(f: &Family, r: &[u8]) -> Option<u16> {
 mod tests {
     use super::family::YC500;
     use super::*;
+
+    #[test]
+    fn verify_every_chunk_of_each_rgb_triplet() {
+        let d = matrix_index(nj98_keys().matrix, 7).unwrap();
+        assert_eq!(d, 21);
+        assert_eq!(changed_chunks(&[(d, [0, 0, 255])]), [0, 1]);
+        assert_eq!(changed_chunks(&[(42, [0; 3]), (43, [0; 3])]), [1, 2]);
+        assert_eq!(changed_chunks(&[(20, [0; 3])]), [0]);
+    }
+
+    #[test]
+    fn writes_require_a_confirmed_active_slot() {
+        let light = reply(&[0x87, 0x0D, 0x04, 0x02, 0x10]);
+        assert!(require_active_slot(F, None, 1).is_err());
+        assert!(require_active_slot(F, Some(&light[..4]), 1).is_err());
+        assert!(require_active_slot(F, Some(&light), 0).is_err());
+        assert!(require_active_slot(F, Some(&light), 1).is_ok());
+    }
 
     const F: &Family = &YC500;
 

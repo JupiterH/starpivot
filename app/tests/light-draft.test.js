@@ -229,3 +229,27 @@ test("不从键盘读灯色的设备（演示设备）：本地记着的每一�
   assert.deepEqual(d.cur.keys[0], { 41: "#ff0000", 30: "#00ff00", 4: "#0000ff" });
   assert.deepEqual(Object.keys(d.base.keys).sort(), ["0", "1", "2", "3", "4"]);
 });
+
+test("以常亮进入，预览两套单键颜色后取消，先还原两套再恢复常亮", () => {
+  let d = openDraft({ ...keyboard(), effect: "static" });
+  d = paintKeys(edit(d, { effect: "custom" }), [41], "#0000ff");
+  d = setSlotPicture(d, 1, {});
+  d = paintKeys(edit(d, { slot: 1 }), [7], "#abcdef");
+  assert.deepEqual(revertPlan(d), [
+    { kind: "custom", slot: 0, brightness: 3 },
+    { kind: "keys", slot: 0, colors: [{ code: 41, rgb: [255, 0, 0] }] },
+    { kind: "custom", slot: 1, brightness: 3 },
+    { kind: "keys", slot: 1, colors: [{ code: 7, rgb: [0, 0, 0] }] },
+    { kind: "effect", effect: { kind: "static", rgb: [236, 155, 189] } },
+  ]);
+});
+
+test("迟到的首次读回不能覆盖用户已经涂过或清空的草稿", () => {
+  for (const color of ["#0000ff", null]) {
+    const d = paintKeys(edit(openDraft(keyboard()), { slot: 2 }), [7], color);
+    const result = readBack(d, 2, { 7: "#ff0000" });
+    assert.equal(result.status, "conflict");
+    assert.equal(result.draft, d);
+    assert.deepEqual(resolveConflict(d, 2, { 7: "#ff0000" }, "mine").base.keys[2], { 7: "#ff0000" });
+  }
+});
